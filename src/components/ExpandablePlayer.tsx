@@ -26,6 +26,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, Rect, Stop, RadialGradient as SvgRadialGradient } from 'react-native-svg';
 import { ResonanceAudio, type ArtworkPalette } from '../../modules/resonance-audio';
 import { AlbumArt } from './AlbumArt';
+import { ArtLyricsOverlay } from './ArtLyricsOverlay';
 import { ArtworkPreviewModal } from './ArtworkPreviewModal';
 import { LyricsModal } from './LyricsModal';
 import { MarqueeText } from './MarqueeText';
@@ -204,29 +205,25 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
   const [sleepOpen, setSleepOpen] = useState(false);
   const [playlistOpen, setPlaylistOpen] = useState(false);
   const [lyricsOpen, setLyricsOpen] = useState(false);
+  const [showLyricsOverlay, setShowLyricsOverlay] = useState(false);
   const [speedOpen, setSpeedOpen] = useState(false);
   const [artPreviewOpen, setArtPreviewOpen] = useState(false);
 
   // 0 = minimized, 1 = expanded
   const progress = useSharedValue(expanded ? 1 : 0);
   const dragStartProgress = useSharedValue(0);
-  const lastArtTapRef = useRef(0);
-  const singleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const gestureMode = useSharedValue(0); // 0=none, 1=expand, 2=decide, 3=collapse, 4=queue
+  const lyricsOverlayProgress = useSharedValue(0);
+
+  useEffect(() => {
+    lyricsOverlayProgress.set(
+      withTiming(showLyricsOverlay ? 1 : 0, { duration: 240, easing: Easing.out(Easing.cubic) })
+    );
+  }, [showLyricsOverlay, lyricsOverlayProgress]);
 
   const handleArtTap = () => {
-    const now = Date.now();
-    if (now - lastArtTapRef.current < 260) {
-      if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
-      lastArtTapRef.current = 0;
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-      void toggleFavorite(track!.id);
-    } else {
-      lastArtTapRef.current = now;
-      singleTapTimerRef.current = setTimeout(() => {
-        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        togglePlayPause();
-      }, 240);
-    }
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setShowLyricsOverlay((prev) => !prev);
   };
 
   // Smooth optical blur-fade + scale settle animation when changing songs (locked 120Hz GPU)
@@ -259,10 +256,20 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
     opacity: blurVeil.value,
   }));
 
+  const artFadeStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(lyricsOverlayProgress.value, [0, 1], [1, 0.22]),
+    transform: [{ scale: interpolate(lyricsOverlayProgress.value, [0, 1], [1, 0.97]) }],
+  }));
+
+  const lyricsOverlayAnimStyle = useAnimatedStyle(() => ({
+    opacity: lyricsOverlayProgress.value,
+  }));
+
   useEffect(() => {
     progress.value = withSpring(expanded ? 1 : 0, SPRING_CONFIG);
     if (!expanded) {
       setShowQueue(false);
+      setShowLyricsOverlay(false);
     }
   }, [expanded, progress]);
 
@@ -318,40 +325,88 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
 
   const expandRange = Math.max(200, SCREEN_H - dockBottom - MINI_HEIGHT);
 
-  const panGesture = Gesture.Pan()
-    .activeOffsetY([-8, 8])
-    .failOffsetX([-24, 24])
-    .onStart(() => {
-      dragStartProgress.value = progress.value;
-    })
-    .onUpdate((e) => {
-      const next = dragStartProgress.value - e.translationY / expandRange;
-      progress.value = Math.max(0, Math.min(1, next));
-    })
-    .onEnd((e) => {
-      // Swipe UP while already expanded on Now Playing -> open Queue!
-      if (dragStartProgress.value > 0.9 && !showQueue && (e.translationY < -65 || e.velocityY < -450)) {
-        progress.value = withSpring(1, SPRING_CONFIG);
-        runOnJS(setShowQueueJs)(true);
-        return;
-      }
-      // Swipe DOWN while Queue is open -> close Queue back to Now Playing!
-      if (showQueue && (e.translationY > 65 || e.velocityY > 450)) {
-        progress.value = withSpring(1, SPRING_CONFIG);
-        runOnJS(setShowQueueJs)(false);
-        return;
-      }
-      const shouldExpand =
-        e.velocityY < -550
-          ? true
-          : e.velocityY > 550
-            ? false
-            : dragStartProgress.value < 0.5
-              ? progress.value > 0.22
-              : progress.value > 0.78;
-      progress.value = withSpring(shouldExpand ? 1 : 0, SPRING_CONFIG);
-      runOnJS(setExpandedJs)(shouldExpand);
-    });
+  const makeFullScreenPanGesture = (enabled = true) =>
+    Gesture.Pan()
+      .enabled(enabled)
+      .activeOffsetY([-8, 8])
+      .failOffsetX([-20, 20])
+      .onStart(() => {
+        dragStartProgress.set(progress.value);
+        queueDragStartY.set(queueSheetY.value);
+        if (progress.value < 0.5) {
+          gestureMode.set(1); // expand mini -> full
+        } else if (showQueue) {
+          gestureMode.set(4); // drag queue sheet closed/open
+        } else {
+          gestureMode.set(2); // decide: swipe UP -> queue sheet, swipe DOWN -> collapse player
+        }
+      })
+      .onUpdate((e) => {
+        let mode = gestureMode.value;
+        if (mode === 2) {
+          if (e.translationY < -4) {
+            mode = 4;
+            gestureMode.set(4);
+            queueDragStartY.set(queueSheetY.value);
+          } else if (e.translationY > 4) {
+            mode = 3;
+            gestureMode.set(3);
+          } else {
+            return;
+          }
+        }
+
+        if (mode === 4) {
+          const nextY = queueDragStartY.value + e.translationY;
+          queueSheetY.set(Math.max(0, Math.min(QUEUE_SHEET_HEIGHT, nextY)));
+        } else {
+          const next = dragStartProgress.value - e.translationY / expandRange;
+          progress.set(Math.max(0, Math.min(1, next)));
+        }
+      })
+      .onEnd((e) => {
+        const mode = gestureMode.value;
+        gestureMode.set(0);
+
+        if (mode === 4) {
+          const shouldOpen =
+            e.velocityY < -350
+              ? true
+              : e.velocityY > 350
+                ? false
+                : queueSheetY.value < QUEUE_SHEET_HEIGHT * 0.65;
+          queueSheetY.set(withSpring(shouldOpen ? 0 : QUEUE_SHEET_HEIGHT, SPRING_CONFIG));
+          runOnJS(setShowQueueJs)(shouldOpen);
+          return;
+        }
+
+        if (mode === 2) {
+          if (e.translationY < -45 || e.velocityY < -350) {
+            queueSheetY.set(withSpring(0, SPRING_CONFIG));
+            runOnJS(setShowQueueJs)(true);
+          }
+          return;
+        }
+
+        const shouldExpand =
+          e.velocityY < -550
+            ? true
+            : e.velocityY > 550
+              ? false
+              : dragStartProgress.value < 0.5
+                ? progress.value > 0.22
+                : progress.value > 0.78;
+        progress.set(withSpring(shouldExpand ? 1 : 0, SPRING_CONFIG));
+        runOnJS(setExpandedJs)(shouldExpand);
+      })
+      .onFinalize(() => {
+        gestureMode.set(0);
+      });
+
+  const headerPanGesture = makeFullScreenPanGesture(true);
+  const artPanGesture = makeFullScreenPanGesture(!showLyricsOverlay);
+  const controlsPanGesture = makeFullScreenPanGesture(true);
+  const miniPanGesture = makeFullScreenPanGesture(true);
 
   const miniTotalHeight = MINI_HEIGHT + miniBottomInset;
 
@@ -424,7 +479,7 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
               />
             </Animated.View>
             {/* Drag-down Handle + Header */}
-            <GestureDetector gesture={panGesture}>
+            <GestureDetector gesture={headerPanGesture}>
               <View>
                 <View style={styles.handleBarWrap}>
                   <View style={styles.handleBar} />
@@ -463,26 +518,55 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
             </GestureDetector>
 
             <View style={styles.content}>
-              {/* Uncropped Album Art (single tap: Play/Pause, double tap: Favorite, drag down: collapse, swipe up: queue sheet!) */}
-              <GestureDetector gesture={panGesture}>
-                <Pressable style={styles.artContainer} onPress={handleArtTap}>
+              {/* Album Art (tap: fade back & show synced lyrics overlay; swipe up anywhere else: Queue sheet!) */}
+              <GestureDetector gesture={artPanGesture}>
+                <View style={styles.artContainer}>
                   <Animated.View style={artSwapStyle}>
-                    <Surface style={styles.artFrame} elevation={5}>
-                      <AlbumArt
-                        trackId={track.id}
-                        contentUri={track.contentUri}
-                        artworkUri={track.artworkUri}
-                        size={ART_SIZE}
-                        radius={14}
-                        fit="cover"
+                    <Surface style={[styles.artFrame, { width: ART_SIZE, height: ART_SIZE }]} elevation={5}>
+                      <Pressable
+                        disabled={showLyricsOverlay}
+                        onPress={handleArtTap}
+                        style={StyleSheet.absoluteFill}>
+                        <Animated.View style={[StyleSheet.absoluteFill, artFadeStyle]}>
+                          <AlbumArt
+                            trackId={track.id}
+                            contentUri={track.contentUri}
+                            artworkUri={track.artworkUri}
+                            size={ART_SIZE}
+                            radius={14}
+                            fit="cover"
+                          />
+                        </Animated.View>
+                      </Pressable>
+                      <Animated.View
+                        pointerEvents={showLyricsOverlay ? 'auto' : 'none'}
+                        style={[StyleSheet.absoluteFill, lyricsOverlayAnimStyle]}>
+                        <ArtLyricsOverlay
+                          visible={showLyricsOverlay}
+                          track={track}
+                          positionMs={positionMs}
+                          size={ART_SIZE}
+                          accent="#FFFFFF"
+                          onClose={() => {
+                            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                            setShowLyricsOverlay(false);
+                          }}
+                          onOpenFullLyrics={() => {
+                            setShowLyricsOverlay(false);
+                            setLyricsOpen(true);
+                          }}
                         />
-                      </Surface>
-                    </Animated.View>
-                  </Pressable>
-                </GestureDetector>
+                      </Animated.View>
+                    </Surface>
+                  </Animated.View>
+                </View>
+              </GestureDetector>
 
-                {/* Title + Favorite (also draggable down to collapse!) */}
-                <GestureDetector gesture={panGesture}>
+              {/* Lower section (title, seek bar, transport controls, utility buttons) — swipe up anywhere to drag Queue! */}
+              <GestureDetector gesture={controlsPanGesture}>
+                <View>
+
+                {/* Title + Favorite (also draggable!) */}
                   <Animated.View style={[styles.titleRow, textSwapStyle]}>
                     <View style={styles.titleMeta}>
                       <MarqueeText text={track.title} active={expanded} style={[styles.title, { fontSize: 23, lineHeight: 29 }]} />
@@ -498,7 +582,6 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
                       }}
                     />
                   </Animated.View>
-                </GestureDetector>
 
                 {/* Optional Codec/Bitrate Metadata */}
                 {showAudioMetadata && (
@@ -662,6 +745,8 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
                     </View>
                   </TouchableRipple>
                 </View>
+                </View>
+              </GestureDetector>
               </View>
 
             {/* Always-mounted interactive Queue Bottom Sheet (follows finger 1:1!) */}
@@ -734,7 +819,7 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
             color="#FFFFFF"
             style={[styles.miniProgress, { backgroundColor: 'rgba(255,255,255,0.2)' }]}
           />
-          <GestureDetector gesture={panGesture}>
+          <GestureDetector gesture={miniPanGesture}>
             <Pressable style={styles.miniRow} onPress={() => setExpanded(true)}>
               <Animated.View style={artSwapStyle}>
                 <AlbumArt
