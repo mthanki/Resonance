@@ -30,6 +30,7 @@ import { ArtworkPreviewModal } from './ArtworkPreviewModal';
 import { LyricsModal } from './LyricsModal';
 import { MarqueeText } from './MarqueeText';
 import { PlaylistPickerDialog } from './PlaylistPickerDialog';
+import { QueueItemRow } from './QueueItemRow';
 import { SleepTimerDialog } from './SleepTimerDialog';
 import { SpeedPitchModal } from './SpeedPitchModal';
 
@@ -248,6 +249,7 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
   }, [expanded, setExpanded]);
 
   const setExpandedJs = (val: boolean) => setExpanded(val);
+  const setShowQueueJs = (val: boolean) => setShowQueue(val);
 
   const expandRange = Math.max(200, SCREEN_H - dockBottom - MINI_HEIGHT);
 
@@ -262,6 +264,18 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
       progress.value = Math.max(0, Math.min(1, next));
     })
     .onEnd((e) => {
+      // Swipe UP while already expanded on Now Playing -> open Queue!
+      if (dragStartProgress.value > 0.9 && !showQueue && (e.translationY < -65 || e.velocityY < -450)) {
+        progress.value = withSpring(1, SPRING_CONFIG);
+        runOnJS(setShowQueueJs)(true);
+        return;
+      }
+      // Swipe DOWN while Queue is open -> close Queue back to Now Playing!
+      if (showQueue && (e.translationY > 65 || e.velocityY > 450)) {
+        progress.value = withSpring(1, SPRING_CONFIG);
+        runOnJS(setShowQueueJs)(false);
+        return;
+      }
       const shouldExpand =
         e.velocityY < -550
           ? true
@@ -385,71 +399,22 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
 
             {showQueue ? (
               <ScrollView style={styles.queueList} contentContainerStyle={styles.queueContent}>
-                {queue.map((item, idx) => {
-                  const isCurr = idx === currentIndex;
-                  return (
-                    <TouchableRipple
-                      key={`${item.id}_${idx}`}
-                      onPress={() => skipToQueueIndex(idx)}
-                      style={[
-                        styles.queueRow,
-                        isCurr && { backgroundColor: `${palette.accent}22`, borderColor: `${palette.accent}55`, borderWidth: 1 },
-                      ]}>
-                      <View style={styles.queueRowInner}>
-                        <AlbumArt
-                          trackId={item.id}
-                          contentUri={item.contentUri}
-                          artworkUri={item.artworkUri}
-                          size={42}
-                          radius={8}
-                          fit="cover"
-                        />
-                        <View style={styles.queueMeta}>
-                          <Text
-                            variant="bodyMedium"
-                            numberOfLines={1}
-                            style={[
-                              styles.queueTitle,
-                              isCurr && { color: palette.accent, fontWeight: '700' },
-                            ]}>
-                            {item.title}
-                          </Text>
-                          <Text variant="bodySmall" numberOfLines={1} style={styles.queueArtist}>
-                            {item.artist}
-                          </Text>
-                        </View>
-                        <Text variant="labelSmall" style={styles.queueDur}>
-                          {formatDuration(item.durationMs)}
-                        </Text>
-                        <View style={styles.queueActions}>
-                          <IconButton
-                            icon="chevron-up"
-                            size={18}
-                            disabled={idx === 0}
-                            iconColor={idx === 0 ? 'rgba(255,255,255,0.2)' : Colors.textMuted}
-                            style={styles.queueActionBtn}
-                            onPress={() => moveQueueItem(idx, idx - 1)}
-                          />
-                          <IconButton
-                            icon="chevron-down"
-                            size={18}
-                            disabled={idx === queue.length - 1}
-                            iconColor={idx === queue.length - 1 ? 'rgba(255,255,255,0.2)' : Colors.textMuted}
-                            style={styles.queueActionBtn}
-                            onPress={() => moveQueueItem(idx, idx + 1)}
-                          />
-                          <IconButton
-                            icon="close"
-                            size={16}
-                            iconColor={Colors.textMuted}
-                            style={styles.queueActionBtn}
-                            onPress={() => removeFromQueue(idx)}
-                          />
-                        </View>
-                      </View>
-                    </TouchableRipple>
-                  );
-                })}
+                <Text variant="labelSmall" style={styles.queueHint}>
+                  Drag handle to reorder • Swipe left to remove
+                </Text>
+                {queue.map((item, idx) => (
+                  <QueueItemRow
+                    key={`${item.id}_${idx}`}
+                    item={item}
+                    index={idx}
+                    totalCount={queue.length}
+                    isCurrent={idx === currentIndex}
+                    accent={palette.accent}
+                    onPress={() => skipToQueueIndex(idx)}
+                    onRemove={removeFromQueue}
+                    onMove={moveQueueItem}
+                  />
+                ))}
               </ScrollView>
             ) : (
               <View style={styles.content}>
@@ -946,6 +911,11 @@ const styles = StyleSheet.create({
   queueContent: {
     paddingHorizontal: 12,
     paddingBottom: 24,
+  },
+  queueHint: {
+    color: Colors.textSubtle,
+    textAlign: 'center',
+    marginBottom: 8,
   },
   queueRow: {
     borderRadius: 12,
