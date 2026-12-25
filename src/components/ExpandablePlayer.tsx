@@ -1,0 +1,945 @@
+import { useLibraryStore } from '@/store/useLibraryStore';
+import { useRouter } from 'expo-router';
+import { usePlayerStore } from '@/store/usePlayerStore';
+import { useSettingsStore } from '@/store/useSettingsStore';
+import { Colors } from '@/theme/tokens';
+import { formatDuration, formatSleepTimer } from '@/utils/format';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
+import Slider from '@react-native-community/slider';
+import * as Haptics from 'expo-haptics';
+import { LinearGradient } from 'expo-linear-gradient';
+import { useEffect, useRef, useState } from 'react';
+import { BackHandler, Dimensions, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { Chip, IconButton, ProgressBar, Surface, Text, TouchableRipple } from 'react-native-paper';
+import Animated, {
+  Easing,
+  Extrapolation,
+  interpolate,
+  runOnJS,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Svg, { Defs, Rect, Stop, RadialGradient as SvgRadialGradient } from 'react-native-svg';
+import { ResonanceAudio, type ArtworkPalette } from '../../modules/resonance-audio';
+import { AlbumArt } from './AlbumArt';
+import { ArtworkPreviewModal } from './ArtworkPreviewModal';
+import { LyricsModal } from './LyricsModal';
+import { MarqueeText } from './MarqueeText';
+import { PlaylistPickerDialog } from './PlaylistPickerDialog';
+import { SleepTimerDialog } from './SleepTimerDialog';
+import { SpeedPitchModal } from './SpeedPitchModal';
+
+const { height: SCREEN_H, width: SCREEN_W } = Dimensions.get('window');
+const MINI_HEIGHT = 64;
+const ART_SIZE = Math.min(SCREEN_W - 48, 340);
+
+const SPRING_CONFIG = {
+  damping: 26,
+  stiffness: 230,
+  mass: 0.9,
+};
+
+// Vibrant fallback palette ONLY when a track truly has no album art
+const NO_ART_PALETTE: [string, string, string] = ['#1251D4', '#0EB5C9', '#0EA87B'];
+const NO_ART_ORB = '#0A2C78';
+const NO_ART_ACCENT = '#38BDF8';
+const NO_ART_SURFACE = '#071422';
+
+// Module-level cache of real pixel-extracted album art palettes
+const extractedPaletteCache = new Map<string, ArtworkPalette>();
+
+function toResolvedPalette(extracted: ArtworkPalette | null) {
+  if (!extracted) {
+    return { colors: NO_ART_PALETTE, orb: NO_ART_ORB, accent: NO_ART_ACCENT, surface: NO_ART_SURFACE };
+  }
+  return {
+    colors: [extracted.primary, extracted.secondary, extracted.tertiary] as [string, string, string],
+    orb: extracted.tertiary,
+    accent: extracted.accent,
+    surface: extracted.surface,
+  };
+}
+
+// Estimate visual orbit speed (rad/s) + beat frequency (rad/s) matched to track feel/length
+function getTrackTempo(durationMs: number | undefined, seed: string | undefined): {
+  orbitSpeed: number;
+  beatFreq: number;
+} {
+  let hash = 0;
+  const s = seed || 'resonance';
+  for (let i = 0; i < s.length; i++) {
+    hash = (hash * 17 + s.charCodeAt(i)) | 0;
+  }
+  const variance = (Math.abs(hash) % 100) / 100;
+  // Approximate 96..134 BPM pulse feel
+  const bpm = durationMs && durationMs < 180000 ? 118 + variance * 16 : durationMs && durationMs > 280000 ? 94 + variance * 14 : 104 + variance * 18;
+  const beatFreq = (bpm / 60) * Math.PI * 2;
+  const orbitSpeed = 0.65 + (bpm - 94) * 0.01;
+  return { orbitSpeed, beatFreq };
+}
+
+interface Props {
+  dockBottom: number;
+  miniBottomInset?: number;
+}
+
+/**
+ * Single continuous morphing player (like Spotify / YouTube Music):
+ *   - progress = 0: compact docked mini-player at bottom
+ *   - progress = 1: full-screen Now Playing view
+ * Drag UP from the mini-player to expand smoothly, or drag DOWN from the
+ * handle/header/artwork to collapse smoothly right back into itself.
+ */
+export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
+  const insets = useSafeAreaInsets();
+  const router = useRouter();
+
+  const expanded = usePlayerStore((s) => s.nowPlayingOpen);
+  const setExpanded = usePlayerStore((s) => s.setNowPlayingOpen);
+  const currentTrackId = usePlayerStore((s) => s.currentTrackId);
+  const queue = usePlayerStore((s) => s.queue);
+  const currentIndex = usePlayerStore((s) => s.currentIndex);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const positionMs = usePlayerStore((s) => s.positionMs);
+  const durationMs = usePlayerStore((s) => s.durationMs);
+  const repeatMode = usePlayerStore((s) => s.repeatMode);
+  const shuffleEnabled = usePlayerStore((s) => s.shuffleEnabled);
+  const sleepTimerSeconds = usePlayerStore((s) => s.sleepTimerSeconds);
+  const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
+  const seekTo = usePlayerStore((s) => s.seekTo);
+  const skipToNext = usePlayerStore((s) => s.skipToNext);
+  const skipToPrevious = usePlayerStore((s) => s.skipToPrevious);
+  const skipToQueueIndex = usePlayerStore((s) => s.skipToQueueIndex);
+  const cycleRepeatMode = usePlayerStore((s) => s.cycleRepeatMode);
+  const toggleShuffle = usePlayerStore((s) => s.toggleShuffle);
+
+  const track = useLibraryStore((s) => (currentTrackId ? s.trackMap[currentTrackId] : undefined));
+  const storeArt = useLibraryStore((s) => (currentTrackId ? s.artworkMap[currentTrackId] : undefined));
+  const activeArtUri = track?.artworkUri ?? storeArt ?? null;
+  // Track previous palette for smooth cross-fade when changing songs
+  const [prevPalette, setPrevPalette] = useState<ArtworkPalette | null>(null);
+  const [extractedPalette, setExtractedPalette] = useState<ArtworkPalette | null>(() =>
+    activeArtUri ? extractedPaletteCache.get(activeArtUri) ?? null : null
+  );
+  const paletteFade = useSharedValue(1);
+
+  const commitPalette = (next: ArtworkPalette | null) => {
+    setPrevPalette(extractedPalette);
+    setExtractedPalette(next);
+    paletteFade.value = 0;
+    paletteFade.value = withTiming(1, { duration: 750, easing: Easing.out(Easing.cubic) });
+  };
+
+  // Dynamically extract REAL dominant colors from the album art image pixels
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeArtUri) {
+      commitPalette(null);
+      return;
+    }
+    const cached = extractedPaletteCache.get(activeArtUri);
+    if (cached) {
+      commitPalette(cached);
+      return;
+    }
+    void ResonanceAudio.getArtworkColors(activeArtUri).then((res) => {
+      if (cancelled) return;
+      if (res) {
+        extractedPaletteCache.set(activeArtUri, res);
+        commitPalette(res);
+      } else {
+        commitPalette(null);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeArtUri]);
+
+  const palette = toResolvedPalette(extractedPalette);
+  const oldPalette = toResolvedPalette(prevPalette);
+  const paletteCrossfadeStyle = useAnimatedStyle(() => ({
+    opacity: paletteFade.value,
+  }));
+  const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
+  const showAudioMetadata = useSettingsStore((s) => s.settings.showAudioMetadata);
+
+  const [seeking, setSeeking] = useState(false);
+  const [seekPreview, setSeekPreview] = useState(0);
+  const [showQueue, setShowQueue] = useState(false);
+  const [sleepOpen, setSleepOpen] = useState(false);
+  const [playlistOpen, setPlaylistOpen] = useState(false);
+  const [lyricsOpen, setLyricsOpen] = useState(false);
+  const [speedOpen, setSpeedOpen] = useState(false);
+  const [artPreviewOpen, setArtPreviewOpen] = useState(false);
+
+  // 0 = minimized, 1 = expanded
+  const progress = useSharedValue(expanded ? 1 : 0);
+  const dragStartProgress = useSharedValue(0);
+  const lastArtTapRef = useRef(0);
+  const singleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const handleArtTap = () => {
+    const now = Date.now();
+    if (now - lastArtTapRef.current < 260) {
+      if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+      lastArtTapRef.current = 0;
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      void toggleFavorite(track!.id);
+    } else {
+      lastArtTapRef.current = now;
+      singleTapTimerRef.current = setTimeout(() => {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        togglePlayPause();
+      }, 240);
+    }
+  };
+
+  // Smooth optical blur-fade + scale settle animation when changing songs (locked 120Hz GPU)
+  const trackSwap = useSharedValue(1);
+  const blurVeil = useSharedValue(0);
+
+  useEffect(() => {
+    if (!track?.id) return;
+    trackSwap.value = 0;
+    trackSwap.value = withTiming(1, { duration: 320, easing: Easing.out(Easing.cubic) });
+    blurVeil.value = 0.28;
+    blurVeil.value = withTiming(0, { duration: 360, easing: Easing.out(Easing.quad) });
+  }, [track?.id, trackSwap, blurVeil]);
+
+  const artSwapStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(trackSwap.value, [0, 1], [0.3, 1]),
+    transform: [
+      { scale: interpolate(trackSwap.value, [0, 1], [0.94, 1]) },
+    ],
+  }));
+
+  const textSwapStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(trackSwap.value, [0, 1], [0.25, 1]),
+    transform: [
+      { translateY: interpolate(trackSwap.value, [0, 1], [6, 0]) },
+    ],
+  }));
+
+  const miniBlurVeilStyle = useAnimatedStyle(() => ({
+    opacity: blurVeil.value,
+  }));
+
+  useEffect(() => {
+    progress.value = withSpring(expanded ? 1 : 0, SPRING_CONFIG);
+    if (!expanded) {
+      setShowQueue(false);
+    }
+  }, [expanded, progress]);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setExpanded(false);
+      return true;
+    });
+    return () => sub.remove();
+  }, [expanded, setExpanded]);
+
+  const setExpandedJs = (val: boolean) => setExpanded(val);
+
+  const expandRange = Math.max(200, SCREEN_H - dockBottom - MINI_HEIGHT);
+
+  const panGesture = Gesture.Pan()
+    .activeOffsetY([-8, 8])
+    .failOffsetX([-24, 24])
+    .onStart(() => {
+      dragStartProgress.value = progress.value;
+    })
+    .onUpdate((e) => {
+      const next = dragStartProgress.value - e.translationY / expandRange;
+      progress.value = Math.max(0, Math.min(1, next));
+    })
+    .onEnd((e) => {
+      const shouldExpand =
+        e.velocityY < -550
+          ? true
+          : e.velocityY > 550
+            ? false
+            : dragStartProgress.value < 0.5
+              ? progress.value > 0.22
+              : progress.value > 0.78;
+      progress.value = withSpring(shouldExpand ? 1 : 0, SPRING_CONFIG);
+      runOnJS(setExpandedJs)(shouldExpand);
+    });
+
+  const miniTotalHeight = MINI_HEIGHT + miniBottomInset;
+
+  const containerStyle = useAnimatedStyle(() => {
+    const p = progress.value;
+    return {
+      height: interpolate(p, [0, 1], [miniTotalHeight, SCREEN_H], Extrapolation.CLAMP),
+      bottom: interpolate(p, [0, 1], [dockBottom, 0], Extrapolation.CLAMP),
+      left: 0,
+      right: 0,
+      borderRadius: 0,
+      borderWidth: 0,
+    };
+  });
+
+  const miniStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(progress.value, [0, 0.24], [1, 0], Extrapolation.CLAMP),
+  }));
+
+  const fullStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(progress.value, [0.14, 0.55], [0, 1], Extrapolation.CLAMP),
+    transform: [
+      {
+        translateY: interpolate(progress.value, [0, 1], [24, 0], Extrapolation.CLAMP),
+      },
+    ],
+  }));
+
+  const backdropStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(progress.value, [0, 0.6], [0, 0.75], Extrapolation.CLAMP),
+  }));
+
+  if (!track) return null;
+
+  const sliderVal = seeking ? seekPreview : positionMs;
+  const maxDur = Math.max(1, durationMs || track.durationMs);
+  const miniProgress = maxDur > 0 ? Math.min(1, Math.max(0, positionMs / maxDur)) : 0;
+
+  return (
+    <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+      {/* Dimmed backdrop behind morphing player */}
+      <Animated.View
+        style={[styles.backdrop, backdropStyle]}
+        pointerEvents="none"
+      />
+
+      <Animated.View style={[styles.container, containerStyle, { backgroundColor: '#121212' }]}>
+        {/* ===== FULL-SCREEN LAYER ===== */}
+        <Animated.View
+          style={[StyleSheet.absoluteFill, fullStyle]}
+          pointerEvents={expanded ? 'auto' : 'none'}>
+          <View
+            style={[
+              styles.fullRoot,
+              { paddingTop: insets.top + 6, paddingBottom: Math.max(insets.bottom, 18) + 14 },
+            ]}>
+            {/* Static YT Music-style album-art gradient BEHIND the album art (locked 120Hz!) */}
+            <LinearGradient
+              colors={[oldPalette.colors[0], oldPalette.surface, '#000000']}
+              locations={[0, 0.42, 0.72]}
+              style={StyleSheet.absoluteFill}
+              pointerEvents="none"
+            />
+            <Animated.View style={[StyleSheet.absoluteFill, paletteCrossfadeStyle]} pointerEvents="none">
+              <LinearGradient
+                colors={[palette.colors[0], palette.surface, '#000000']}
+                locations={[0, 0.42, 0.72]}
+                style={StyleSheet.absoluteFill}
+                pointerEvents="none"
+              />
+            </Animated.View>
+            {/* Drag-down Handle + Header */}
+            <GestureDetector gesture={panGesture}>
+              <View>
+                <View style={styles.handleBarWrap}>
+                  <View style={styles.handleBar} />
+                </View>
+                <View style={styles.topBar}>
+                  <IconButton
+                    icon="chevron-down"
+                    size={28}
+                    iconColor={Colors.text}
+                    onPress={() => setExpanded(false)}
+                  />
+                  <View style={styles.topCenter}>
+                    <Text variant="labelSmall" style={styles.topLabel}>
+                      {showQueue ? `UP NEXT • ${queue.length} TRACKS` : 'NOW PLAYING'}
+                    </Text>
+                    <Text variant="labelMedium" numberOfLines={1} style={styles.topSub}>
+                      {track.album}
+                    </Text>
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                    <IconButton
+                      icon="fullscreen"
+                      size={22}
+                      iconColor="#FFFFFF"
+                      onPress={() => setArtPreviewOpen(true)}
+                    />
+                    <IconButton
+                      icon={showQueue ? 'album' : 'playlist-music'}
+                      size={24}
+                      iconColor={showQueue ? '#FFFFFF' : 'rgba(255,255,255,0.7)'}
+                      onPress={() => setShowQueue((q) => !q)}
+                    />
+                  </View>
+                </View>
+              </View>
+            </GestureDetector>
+
+            {showQueue ? (
+              <ScrollView style={styles.queueList} contentContainerStyle={styles.queueContent}>
+                {queue.map((item, idx) => {
+                  const isCurr = idx === currentIndex;
+                  return (
+                    <TouchableRipple
+                      key={`${item.id}_${idx}`}
+                      onPress={() => skipToQueueIndex(idx)}
+                      style={[
+                        styles.queueRow,
+                        isCurr && { backgroundColor: `${palette.accent}22`, borderColor: `${palette.accent}55`, borderWidth: 1 },
+                      ]}>
+                      <View style={styles.queueRowInner}>
+                        <AlbumArt
+                          trackId={item.id}
+                          contentUri={item.contentUri}
+                          artworkUri={item.artworkUri}
+                          size={42}
+                          radius={8}
+                          fit="cover"
+                        />
+                        <View style={styles.queueMeta}>
+                          <Text
+                            variant="bodyMedium"
+                            numberOfLines={1}
+                            style={[
+                              styles.queueTitle,
+                              isCurr && { color: palette.accent, fontWeight: '700' },
+                            ]}>
+                            {item.title}
+                          </Text>
+                          <Text variant="bodySmall" numberOfLines={1} style={styles.queueArtist}>
+                            {item.artist}
+                          </Text>
+                        </View>
+                        <Text variant="labelSmall" style={styles.queueDur}>
+                          {formatDuration(item.durationMs)}
+                        </Text>
+                      </View>
+                    </TouchableRipple>
+                  );
+                })}
+              </ScrollView>
+            ) : (
+              <View style={styles.content}>
+                {/* Uncropped Album Art (single tap: Play/Pause, double tap: Favorite, drag down: collapse!) */}
+                <GestureDetector gesture={panGesture}>
+                  <Pressable style={styles.artContainer} onPress={handleArtTap}>
+                    <Animated.View style={artSwapStyle}>
+                      <Surface style={styles.artFrame} elevation={5}>
+                        <AlbumArt
+                          trackId={track.id}
+                          contentUri={track.contentUri}
+                          artworkUri={track.artworkUri}
+                          size={ART_SIZE}
+                          radius={14}
+                          fit="cover"
+                        />
+                      </Surface>
+                    </Animated.View>
+                  </Pressable>
+                </GestureDetector>
+
+                {/* Title + Favorite (also draggable down to collapse!) */}
+                <GestureDetector gesture={panGesture}>
+                  <Animated.View style={[styles.titleRow, textSwapStyle]}>
+                    <View style={styles.titleMeta}>
+                      <MarqueeText text={track.title} active={expanded} style={[styles.title, { fontSize: 23, lineHeight: 29 }]} />
+                      <MarqueeText text={track.artist} active={expanded} speedPxPerSec={24} style={[styles.artist, { fontSize: 16, lineHeight: 22 }]} />
+                    </View>
+                    <IconButton
+                      icon={track.isFavorite ? 'heart' : 'heart-outline'}
+                      size={26}
+                      iconColor={track.isFavorite ? '#FFFFFF' : 'rgba(255,255,255,0.68)'}
+                      onPress={() => {
+                        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                        void toggleFavorite(track.id);
+                      }}
+                    />
+                  </Animated.View>
+                </GestureDetector>
+
+                {/* Optional Codec/Bitrate Metadata */}
+                {showAudioMetadata && (
+                  <View style={styles.badgeRow}>
+                    <Chip
+                      compact
+                      mode="outlined"
+                      style={[styles.formatChip, { borderColor: `${palette.accent}66`, backgroundColor: `${palette.accent}18` }]}
+                      textStyle={[styles.formatChipText, { color: palette.accent }]}>
+                      {track.format}
+                      {track.bitrateKbps > 0 ? ` • ${track.bitrateKbps} kbps` : ''}
+                    </Chip>
+                  </View>
+                )}
+
+                {/* Seek Slider — exact YT Music pure white track + thumb */}
+                <View style={styles.seekWrap}>
+                  <Slider
+                    minimumValue={0}
+                    maximumValue={maxDur}
+                    value={Math.min(sliderVal, maxDur)}
+                    minimumTrackTintColor="#FFFFFF"
+                    maximumTrackTintColor="rgba(255,255,255,0.26)"
+                    thumbTintColor="#FFFFFF"
+                    onSlidingStart={(val) => {
+                      setSeeking(true);
+                      setSeekPreview(val);
+                    }}
+                    onValueChange={(val) => setSeekPreview(val)}
+                    onSlidingComplete={(val) => {
+                      setSeeking(false);
+                      seekTo(val);
+                    }}
+                  />
+                  <View style={styles.timeRow}>
+                    <Text variant="labelSmall" style={styles.timeText}>
+                      {formatDuration(sliderVal)}
+                    </Text>
+                    <Text variant="labelSmall" style={styles.timeText}>
+                      {formatDuration(maxDur)}
+                    </Text>
+                  </View>
+                </View>
+
+                {/* Transport Controls — exact YT Music WHITE buttons */}
+                <View style={styles.controlsRow}>
+                  <IconButton
+                    icon="shuffle"
+                    size={24}
+                    iconColor={shuffleEnabled ? '#FFFFFF' : 'rgba(255,255,255,0.55)'}
+                    onPress={toggleShuffle}
+                  />
+                  <TouchableRipple
+                    borderless
+                    rippleColor="rgba(255,255,255,0.22)"
+                    onPress={skipToPrevious}
+                    style={styles.skipBtn}>
+                    <MaterialCommunityIcons name="skip-previous" size={34} color="#FFFFFF" />
+                  </TouchableRipple>
+                  <TouchableRipple
+                    borderless
+                    rippleColor="rgba(0,0,0,0.2)"
+                    onPress={() => {
+                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      togglePlayPause();
+                    }}
+                    style={[styles.playFab, { backgroundColor: '#FFFFFF' }]}>
+                    <MaterialCommunityIcons
+                      name={isPlaying ? 'pause' : 'play'}
+                      size={40}
+                      color="#000000"
+                    />
+                  </TouchableRipple>
+                  <TouchableRipple
+                    borderless
+                    rippleColor="rgba(255,255,255,0.22)"
+                    onPress={skipToNext}
+                    style={styles.skipBtn}>
+                    <MaterialCommunityIcons name="skip-next" size={34} color="#FFFFFF" />
+                  </TouchableRipple>
+                  <IconButton
+                    icon={repeatMode === 'one' ? 'repeat-once' : 'repeat'}
+                    size={24}
+                    iconColor={repeatMode !== 'off' ? '#FFFFFF' : 'rgba(255,255,255,0.55)'}
+                    onPress={cycleRepeatMode}
+                  />
+                </View>
+
+                {/* Bottom Utility Row */}
+                <View style={styles.utilityRow}>
+                  <TouchableRipple onPress={() => setLyricsOpen(true)} style={styles.utilityBtn}>
+                    <View style={styles.utilityInner}>
+                      <MaterialCommunityIcons name="script-text-outline" size={21} color={Colors.textMuted} />
+                      <Text variant="labelSmall" style={styles.utilityLabel}>
+                        Lyrics
+                      </Text>
+                    </View>
+                  </TouchableRipple>
+                  <TouchableRipple onPress={() => setSpeedOpen(true)} style={styles.utilityBtn}>
+                    <View style={styles.utilityInner}>
+                      <MaterialCommunityIcons name="speedometer" size={21} color={Colors.textMuted} />
+                      <Text variant="labelSmall" style={styles.utilityLabel}>
+                        Speed
+                      </Text>
+                    </View>
+                  </TouchableRipple>
+                  <TouchableRipple onPress={() => setPlaylistOpen(true)} style={styles.utilityBtn}>
+                    <View style={styles.utilityInner}>
+                      <MaterialCommunityIcons name="playlist-plus" size={21} color={Colors.textMuted} />
+                      <Text variant="labelSmall" style={styles.utilityLabel}>
+                        Playlist
+                      </Text>
+                    </View>
+                  </TouchableRipple>
+                  <TouchableRipple onPress={() => setSleepOpen(true)} style={styles.utilityBtn}>
+                    <View style={styles.utilityInner}>
+                      <MaterialCommunityIcons
+                        name="sleep"
+                        size={21}
+                        color={sleepTimerSeconds > 0 ? '#FFFFFF' : Colors.textMuted}
+                      />
+                      <Text
+                        variant="labelSmall"
+                        style={[
+                          styles.utilityLabel,
+                          sleepTimerSeconds > 0 && { color: '#FFFFFF' },
+                        ]}>
+                        {sleepTimerSeconds > 0 ? formatSleepTimer(sleepTimerSeconds) : 'Timer'}
+                      </Text>
+                    </View>
+                  </TouchableRipple>
+                  <TouchableRipple
+                    onPress={() => {
+                      setExpanded(false);
+                      router.push('/drive' as never);
+                    }}
+                    style={styles.utilityBtn}>
+                    <View style={styles.utilityInner}>
+                      <MaterialCommunityIcons name="car-outline" size={21} color={Colors.textMuted} />
+                      <Text variant="labelSmall" style={styles.utilityLabel}>
+                        Big
+                      </Text>
+                    </View>
+                  </TouchableRipple>
+                </View>
+              </View>
+            )}
+          </View>
+        </Animated.View>
+
+        {/* ===== MINI-PLAYER LAYER (draggable upward OR tap to expand!) ===== */}
+        <Animated.View
+          style={[styles.miniLayer, miniStyle, { height: miniTotalHeight, paddingBottom: miniBottomInset }]}
+          pointerEvents={expanded ? 'none' : 'auto'}>
+          <ProgressBar
+            progress={miniProgress}
+            color="#FFFFFF"
+            style={[styles.miniProgress, { backgroundColor: 'rgba(255,255,255,0.2)' }]}
+          />
+          <GestureDetector gesture={panGesture}>
+            <Pressable style={styles.miniRow} onPress={() => setExpanded(true)}>
+              <Animated.View style={artSwapStyle}>
+                <AlbumArt
+                  trackId={track.id}
+                  contentUri={track.contentUri}
+                  artworkUri={track.artworkUri}
+                  size={50}
+                  radius={10}
+                  fit="cover"
+                />
+              </Animated.View>
+              <Animated.View style={[styles.miniMeta, textSwapStyle]}>
+                <MarqueeText text={track.title} active={!expanded} style={[styles.miniTitle, { fontSize: 14, lineHeight: 19 }]} />
+                <MarqueeText text={track.artist} active={!expanded} speedPxPerSec={22} style={[styles.miniArtist, { fontSize: 12, lineHeight: 16 }]} />
+              </Animated.View>
+              <IconButton
+                icon={isPlaying ? 'pause' : 'play'}
+                size={26}
+                iconColor={Colors.text}
+                style={styles.miniIconBtn}
+                onPress={() => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  togglePlayPause();
+                }}
+              />
+              <IconButton
+                icon="skip-next"
+                size={24}
+                iconColor={Colors.textMuted}
+                style={styles.miniIconBtn}
+                onPress={skipToNext}
+              />
+            </Pressable>
+          </GestureDetector>
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              StyleSheet.absoluteFill,
+              { backgroundColor: palette.accent },
+              miniBlurVeilStyle,
+            ]}
+          />
+        </Animated.View>
+      </Animated.View>
+
+      <SleepTimerDialog visible={sleepOpen} onDismiss={() => setSleepOpen(false)} />
+      <PlaylistPickerDialog
+        visible={playlistOpen}
+        trackId={track.id}
+        trackTitle={track.title}
+        onDismiss={() => setPlaylistOpen(false)}
+      />
+      <ArtworkPreviewModal
+        visible={artPreviewOpen}
+        artworkUri={activeArtUri}
+        title={track.title}
+        subtitle={`${track.artist} • ${track.album}`}
+        onDismiss={() => setArtPreviewOpen(false)}
+      />
+      <LyricsModal
+        visible={lyricsOpen}
+        track={track}
+        positionMs={positionMs}
+        accent="#FFFFFF"
+        onSeek={seekTo}
+        onDismiss={() => setLyricsOpen(false)}
+      />
+      <SpeedPitchModal visible={speedOpen} onDismiss={() => setSpeedOpen(false)} />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  backdrop: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: '#000000',
+  },
+  container: {
+    position: 'absolute',
+    backgroundColor: Colors.surfaceHigh,
+    borderColor: Colors.outline,
+    overflow: 'hidden',
+    elevation: 12,
+  },
+  skipBtn: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  miniLayer: {
+    height: MINI_HEIGHT,
+    justifyContent: 'center',
+    backgroundColor: '#121212',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(255, 255, 255, 0.1)',
+  },
+  miniProgress: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 2,
+    backgroundColor: 'rgba(76, 155, 255, 0.16)',
+  },
+  miniRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: 12,
+    paddingRight: 8,
+  },
+  miniMeta: {
+    flex: 1,
+    marginLeft: 12,
+    marginRight: 4,
+  },
+  miniTitle: {
+    color: Colors.text,
+    fontWeight: '600',
+  },
+  miniArtist: {
+    color: Colors.textMuted,
+    marginTop: 1,
+  },
+  miniIconBtn: {
+    margin: 0,
+  },
+  fullRoot: {
+    flex: 1,
+    backgroundColor: '#000000',
+    overflow: 'hidden',
+  },
+  glowCenter: {
+    position: 'absolute',
+    width: SCREEN_W * 1.45,
+    height: SCREEN_W * 1.45,
+    left: (SCREEN_W - SCREEN_W * 1.45) / 2,
+    top: (SCREEN_H - SCREEN_W * 1.45) / 2,
+  },
+  glowBL: {
+    position: 'absolute',
+    width: SCREEN_W * 1.6,
+    height: SCREEN_W * 1.6,
+    left: -SCREEN_W * 0.72,
+    bottom: -SCREEN_W * 0.72,
+  },
+  glowBR: {
+    position: 'absolute',
+    width: SCREEN_W * 1.65,
+    height: SCREEN_W * 1.65,
+    right: -SCREEN_W * 0.74,
+    bottom: -SCREEN_W * 0.74,
+  },
+  glowTR: {
+    position: 'absolute',
+    width: SCREEN_W * 1.5,
+    height: SCREEN_W * 1.5,
+    right: -SCREEN_W * 0.68,
+    top: -SCREEN_W * 0.66,
+  },
+  handleBarWrap: {
+    alignItems: 'center',
+    paddingTop: 6,
+    paddingBottom: 2,
+  },
+  handleBar: {
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255, 255, 255, 0.28)',
+  },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 6,
+  },
+  topCenter: {
+    flex: 1,
+    alignItems: 'center',
+    paddingHorizontal: 8,
+  },
+  topLabel: {
+    color: Colors.primaryBright,
+    letterSpacing: 1.4,
+    fontWeight: '700',
+  },
+  topSub: {
+    color: Colors.textMuted,
+    marginTop: 2,
+  },
+  content: {
+    flex: 1,
+    paddingHorizontal: 26,
+    justifyContent: 'space-between',
+  },
+  artContainer: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginVertical: 14,
+  },
+  artFrame: {
+    borderRadius: 20,
+    backgroundColor: '#05080F',
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: Colors.outlineVariant,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 4,
+  },
+  titleMeta: {
+    flex: 1,
+    marginRight: 8,
+  },
+  title: {
+    color: Colors.text,
+    fontWeight: '800',
+  },
+  artist: {
+    color: Colors.textMuted,
+    marginTop: 2,
+  },
+  badgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 8,
+  },
+  formatChip: {
+    backgroundColor: 'transparent',
+    borderColor: Colors.outline,
+  },
+  formatChipText: {
+    color: Colors.textMuted,
+    fontSize: 11.5,
+  },
+  seekWrap: {
+    marginTop: 14,
+  },
+  timeRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingHorizontal: 6,
+    marginTop: -2,
+  },
+  timeText: {
+    color: Colors.textMuted,
+    fontVariant: ['tabular-nums'],
+  },
+  controlsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 10,
+  },
+  playFab: {
+    width: 74,
+    height: 74,
+    borderRadius: 37,
+    backgroundColor: Colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  utilityRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+    marginTop: 14,
+    marginBottom: 6,
+  },
+  utilityBtn: {
+    borderRadius: 12,
+    paddingHorizontal: 18,
+    paddingVertical: 8,
+  },
+  utilityInner: {
+    alignItems: 'center',
+    gap: 4,
+  },
+  utilityLabel: {
+    color: Colors.textMuted,
+    fontSize: 11.5,
+  },
+  queueList: {
+    flex: 1,
+  },
+  queueContent: {
+    paddingHorizontal: 12,
+    paddingBottom: 24,
+  },
+  queueRow: {
+    borderRadius: 12,
+    marginVertical: 2,
+  },
+  queueRowActive: {
+    backgroundColor: 'rgba(76, 155, 255, 0.14)',
+  },
+  queueRowInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 8,
+  },
+  queueMeta: {
+    flex: 1,
+    marginLeft: 12,
+  },
+  queueTitle: {
+    color: Colors.text,
+  },
+  queueArtist: {
+    color: Colors.textMuted,
+  },
+  queueDur: {
+    color: Colors.textSubtle,
+    fontVariant: ['tabular-nums'],
+  },
+});

@@ -1,0 +1,7 @@
+{
+  "name": "resonance-audio",
+  "version": "1.0.0",
+  "description": "Offline Android Media3 playback, MediaStore scanner, and DynamicsProcessing audio enhancement module for Resonance",
+  "main": "index.ts",
+  "types": "index.ts"
+}

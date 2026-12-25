@@ -1,0 +1,290 @@
+import { create } from 'zustand';
+import {
+  ResonanceAudio,
+  type OutputDeviceType,
+  type PlaybackSnapshot,
+  type QueueTrackPayload,
+  type RepeatMode,
+} from '../../modules/resonance-audio';
+import { recordTrackPlay, recordTrackSkip } from '@/db/database';
+import type { Track } from '@/types/music';
+import { appLog } from '@/utils/logger';
+import { useLibraryStore } from './useLibraryStore';
+
+function toPayload(t: Track): QueueTrackPayload {
+  return {
+    id: t.id,
+    title: t.title,
+    artist: t.artist,
+    album: t.album,
+    contentUri: t.contentUri,
+    artworkUri: t.artworkUri,
+    durationMs: t.durationMs,
+  };
+}
+
+// Track active listening time to avoid counting accidental 2-second skips as plays
+let sessionTrackId: string | null = null;
+let sessionTrackDurationMs = 0;
+let sessionListenMs = 0;
+let sessionLastTickMs = 0;
+let sessionRecordedPlay = false;
+
+function resetSession(trackId: string | null, durationMs: number) {
+  sessionTrackId = trackId;
+  sessionTrackDurationMs = durationMs;
+  sessionListenMs = 0;
+  sessionLastTickMs = Date.now();
+  sessionRecordedPlay = false;
+}
+
+function finalizeOutgoingSession(reasonIsManualSkip: boolean) {
+  if (!sessionTrackId) return;
+  const tid = sessionTrackId;
+  const listened = sessionListenMs;
+  if (!sessionRecordedPlay && reasonIsManualSkip && listened > 1500 && listened < 15000) {
+    void recordTrackSkip(tid, listened)
+      .then(() => {
+        const curr = useLibraryStore.getState().trackMap[tid];
+        if (curr) {
+          useLibraryStore.getState().applyTrackStatsLocally(tid, {
+            skipCount: curr.skipCount + 1,
+            totalListenMs: curr.totalListenMs + listened,
+          });
+        }
+      })
+      .catch((err) => appLog.error('Player', 'recordTrackSkip failed', err));
+  }
+}
+
+interface PlayerState {
+  queue: Track[];
+  currentIndex: number;
+  currentTrackId: string | null;
+  isPlaying: boolean;
+  isBuffering: boolean;
+  positionMs: number;
+  durationMs: number;
+  repeatMode: RepeatMode;
+  shuffleEnabled: boolean;
+  sleepTimerSeconds: number;
+  outputDevice: OutputDeviceType;
+  nowPlayingOpen: boolean;
+
+  playTracks: (tracks: Track[], startIndex?: number) => void;
+  playShuffled: (tracks: Track[]) => void;
+  playNext: (track: Track) => void;
+  addToQueueEnd: (track: Track) => void;
+  togglePlayPause: () => void;
+  seekTo: (positionMs: number) => void;
+  skipToNext: () => void;
+  skipToPrevious: () => void;
+  skipToQueueIndex: (index: number) => void;
+  cycleRepeatMode: () => void;
+  toggleShuffle: () => void;
+  setSleepTimer: (minutes: number) => void;
+  setNowPlayingOpen: (open: boolean) => void;
+  handleNativeSnapshot: (snapshot: PlaybackSnapshot) => void;
+  handleTrackTransition: (trackId: string | null, index: number, reason: number) => void;
+  setOutputDevice: (device: OutputDeviceType) => void;
+  setSleepTimerSeconds: (sec: number) => void;
+}
+
+export const usePlayerStore = create<PlayerState>((set, get) => ({
+  queue: [],
+  currentIndex: 0,
+  currentTrackId: null,
+  isPlaying: false,
+  isBuffering: false,
+  positionMs: 0,
+  durationMs: 0,
+  repeatMode: 'off',
+  shuffleEnabled: false,
+  sleepTimerSeconds: 0,
+  outputDevice: 'headphones',
+  nowPlayingOpen: false,
+
+  playTracks: (tracks, startIndex = 0) => {
+    if (!tracks.length) return;
+    const safeIdx = Math.max(0, Math.min(tracks.length - 1, startIndex));
+    const target = tracks[safeIdx];
+    finalizeOutgoingSession(true);
+    resetSession(target.id, target.durationMs);
+
+    set({
+      queue: tracks,
+      currentIndex: safeIdx,
+      currentTrackId: target.id,
+      durationMs: target.durationMs,
+      positionMs: 0,
+      isPlaying: true,
+    });
+    ResonanceAudio.setQueueAndPlay(tracks.map(toPayload), safeIdx, 0);
+  },
+
+  playShuffled: (tracks) => {
+    if (!tracks.length) return;
+    const copy = [...tracks];
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    set({ shuffleEnabled: true });
+    get().playTracks(copy, 0);
+    ResonanceAudio.setShuffleEnabled(false); // already shuffled in order for clean queue display
+  },
+
+  playNext: (track) => {
+    const q = get().queue;
+    if (!q.length) {
+      get().playTracks([track], 0);
+      return;
+    }
+    const insertIdx = Math.min(get().currentIndex + 1, q.length);
+    const nextQ = [...q.slice(0, insertIdx), track, ...q.slice(insertIdx)];
+    set({ queue: nextQ });
+    ResonanceAudio.addToQueueNext(toPayload(track));
+  },
+
+  addToQueueEnd: (track) => {
+    const q = get().queue;
+    if (!q.length) {
+      get().playTracks([track], 0);
+      return;
+    }
+    set({ queue: [...q, track] });
+    ResonanceAudio.addToQueueEnd(toPayload(track));
+  },
+
+  togglePlayPause: () => {
+    const state = get();
+    const nextPlaying = !state.isPlaying;
+    sessionLastTickMs = Date.now();
+    if (nextPlaying && state.queue.length > 0) {
+      const snap = ResonanceAudio.getPlaybackState();
+      if (snap.queueLength === 0 || !snap.currentTrackId) {
+        const safeIdx = Math.max(0, Math.min(state.currentIndex, state.queue.length - 1));
+        appLog.info('Player', `Restoring dropped queue at idx=${safeIdx} pos=${state.positionMs}ms`);
+        set({ isPlaying: true });
+        ResonanceAudio.setQueueAndPlay(state.queue.map(toPayload), safeIdx, state.positionMs);
+        return;
+      }
+    }
+    set({ isPlaying: nextPlaying });
+    ResonanceAudio.togglePlayPause();
+  },
+
+  seekTo: (positionMs) => {
+    const clamped = Math.max(0, Math.min(get().durationMs || positionMs, positionMs));
+    set({ positionMs: clamped });
+    ResonanceAudio.seekTo(clamped);
+  },
+
+  skipToNext: () => {
+    finalizeOutgoingSession(true);
+    ResonanceAudio.skipToNext();
+  },
+
+  skipToPrevious: () => {
+    if (get().positionMs > 3000) {
+      get().seekTo(0);
+    } else {
+      finalizeOutgoingSession(true);
+      ResonanceAudio.skipToPrevious();
+    }
+  },
+
+  skipToQueueIndex: (index) => {
+    const q = get().queue;
+    if (index < 0 || index >= q.length) return;
+    finalizeOutgoingSession(true);
+    resetSession(q[index].id, q[index].durationMs);
+    set({ currentIndex: index, currentTrackId: q[index].id, positionMs: 0, durationMs: q[index].durationMs });
+    ResonanceAudio.skipToIndex(index);
+  },
+
+  cycleRepeatMode: () => {
+    const curr = get().repeatMode;
+    const next: RepeatMode = curr === 'off' ? 'all' : curr === 'all' ? 'one' : 'off';
+    set({ repeatMode: next });
+    ResonanceAudio.setRepeatMode(next);
+  },
+
+  toggleShuffle: () => {
+    const next = !get().shuffleEnabled;
+    set({ shuffleEnabled: next });
+    ResonanceAudio.setShuffleEnabled(next);
+  },
+
+  setSleepTimer: (minutes) => {
+    set({ sleepTimerSeconds: minutes > 0 ? minutes * 60 : 0 });
+    ResonanceAudio.setSleepTimer(minutes);
+  },
+
+  setNowPlayingOpen: (open) => set({ nowPlayingOpen: open }),
+
+  handleNativeSnapshot: (snapshot) => {
+    const now = Date.now();
+    const prevPlaying = get().isPlaying;
+    const activeId = snapshot.currentTrackId ?? get().currentTrackId;
+
+    if (prevPlaying && snapshot.isPlaying && activeId && activeId === sessionTrackId) {
+      const delta = Math.max(0, Math.min(2500, now - sessionLastTickMs));
+      sessionListenMs += delta;
+      const threshold = Math.min(30_000, Math.max(8_000, sessionTrackDurationMs * 0.5));
+      if (!sessionRecordedPlay && sessionListenMs >= threshold) {
+        sessionRecordedPlay = true;
+        const tid = activeId;
+        const listen = sessionListenMs;
+        appLog.info('Player', `Recording play for track=${tid} after ${Math.round(listen)}ms`);
+        void recordTrackPlay(tid, listen)
+          .then(async () => {
+            const lib = useLibraryStore.getState();
+            const curr = lib.trackMap[tid];
+            if (curr) {
+              lib.applyTrackStatsLocally(tid, {
+                playCount: curr.playCount + 1,
+                lastPlayedAt: Date.now(),
+                firstPlayedAt: curr.firstPlayedAt ?? Date.now(),
+                totalListenMs: curr.totalListenMs + listen,
+              });
+            }
+            await lib.refreshPlaylists();
+          })
+          .catch((err) => appLog.error('Player', 'recordTrackPlay failed', err));
+      }
+    }
+    sessionLastTickMs = now;
+
+    set({
+      isPlaying: snapshot.isPlaying,
+      isBuffering: snapshot.isBuffering,
+      positionMs: snapshot.positionMs,
+      durationMs: snapshot.durationMs > 0 ? snapshot.durationMs : get().durationMs,
+      currentTrackId: activeId,
+      currentIndex: snapshot.currentIndex,
+      repeatMode: snapshot.repeatMode,
+      shuffleEnabled: snapshot.shuffleEnabled,
+      sleepTimerSeconds: snapshot.sleepTimerSeconds,
+      outputDevice: snapshot.outputDevice ?? get().outputDevice,
+    });
+  },
+
+  handleTrackTransition: (trackId, index, reason) => {
+    // reason 2 = MEDIA_ITEM_TRANSITION_REASON_SEEK (manual skip)
+    if (trackId !== sessionTrackId) {
+      finalizeOutgoingSession(reason === 2);
+      const track = trackId ? useLibraryStore.getState().trackMap[trackId] : undefined;
+      resetSession(trackId, track?.durationMs ?? 0);
+    }
+    set({
+      currentTrackId: trackId,
+      currentIndex: index,
+      positionMs: 0,
+      durationMs: trackId ? useLibraryStore.getState().trackMap[trackId]?.durationMs ?? 0 : 0,
+    });
+  },
+
+  setOutputDevice: (outputDevice) => set({ outputDevice }),
+  setSleepTimerSeconds: (sleepTimerSeconds) => set({ sleepTimerSeconds }),
+}));
