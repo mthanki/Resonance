@@ -4,7 +4,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { Directory, File, Paths } from 'expo-file-system';
 import { Button, Dialog, Portal, Text, TextInput } from 'react-native-paper';
 import { OnlineImagePickerModal } from './OnlineImagePickerModal';
-import { WIKI_HEADERS } from '@/services/artistLookup';
+import { downloadImageWithFallback } from '@/services/artistLookup';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { Colors } from '@/theme/tokens';
 import type { Track } from '@/types/music';
@@ -217,9 +217,7 @@ export function EditTrackDialog({ track, onDismiss }: Props) {
           }
           const safeId = track.id.replace(/[^a-zA-Z0-9_-]/g, '_');
           const destFile = new File(customDir, `${safeId}_${Date.now()}_hq.jpg`);
-          const downloaded = await File.downloadFileAsync(img.thumbUrl || img.fullUrl, destFile, {
-            headers: WIKI_HEADERS,
-          });
+          const downloaded = await downloadImageWithFallback(img.thumbUrl || img.fullUrl, destFile);
           setPreviewArt(downloaded.uri);
         }}
         onDismiss={() => setOnlinePickerOpen(false)}

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Dimensions, Image, Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import { ActivityIndicator, Button, Chip, IconButton, Searchbar, Text } from 'react-native-paper';
+import * as WebBrowser from 'expo-web-browser';
+import { ActivityIndicator, Button, Chip, IconButton, Searchbar, Text, TextInput } from 'react-native-paper';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   WIKI_HEADERS,
@@ -36,20 +37,26 @@ export function OnlineImagePickerModal({
   const [loadingMore, setLoadingMore] = useState(false);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [previewItem, setPreviewItem] = useState<ArtistImageCandidate | null>(null);
+  const [showUrlInput, setShowUrlInput] = useState(false);
+  const [pastedUrl, setPastedUrl] = useState('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const runSearch = async (q: string, reset = true, offset = 0) => {
     const trimmed = q.trim();
     if (!trimmed) return;
+    setErrorMsg(null);
     if (reset) setLoading(true);
     else setLoadingMore(true);
     try {
-      const page = await searchArtistImagesPage(trimmed, offset, 24);
+      const page = await searchArtistImagesPage(trimmed, offset, 20);
       setItems((prev) => {
         if (reset) return page.items;
         const seen = new Set(prev.map((x) => x.id));
         return [...prev, ...page.items.filter((x) => !seen.has(x.id))];
       });
       setNextOffset(page.nextOffset);
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'Search failed');
     } finally {
       setLoading(false);
       setLoadingMore(false);
@@ -59,18 +66,50 @@ export function OnlineImagePickerModal({
   useEffect(() => {
     if (!visible) return;
     setQuery(initialQuery);
+    setShowUrlInput(false);
+    setPastedUrl('');
+    setErrorMsg(null);
     void runSearch(initialQuery, true, 0);
   }, [visible, initialQuery]);
 
   const handleUse = async (item: ArtistImageCandidate) => {
     setSavingId(item.id);
+    setErrorMsg(null);
     try {
       await onSelect(item);
       setPreviewItem(null);
       onDismiss();
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'Could not download this image');
     } finally {
       setSavingId(null);
     }
+  };
+
+  const handleOpenGoogleImages = async (freeOnly: boolean) => {
+    const q = encodeURIComponent(query.trim() || initialQuery.trim());
+    const url = freeOnly
+      ? `https://www.google.com/search?tbm=isch&safe=off&tbs=il:cl&q=${q}`
+      : `https://www.google.com/search?tbm=isch&safe=off&q=${q}`;
+    try {
+      await WebBrowser.openBrowserAsync(url);
+    } catch {
+      setErrorMsg('Could not open browser');
+    }
+  };
+
+  const handleUsePastedUrl = async () => {
+    const trimmed = pastedUrl.trim();
+    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+      setErrorMsg('Please paste a valid http:// or https:// image URL');
+      return;
+    }
+    await handleUse({
+      id: `url_${Date.now()}`,
+      title: 'Custom image URL',
+      thumbUrl: trimmed,
+      fullUrl: trimmed,
+    });
   };
 
   const maxPreview = Math.min(SCREEN_W - 28, SCREEN_H - 220);
@@ -97,22 +136,78 @@ export function OnlineImagePickerModal({
             placeholderTextColor="#717171"
             iconColor={Colors.primaryBright}
           />
-          {quickQueries.length > 0 && (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
-              {quickQueries.map((qq) => (
-                <Chip
-                  key={qq.label}
-                  compact
-                  style={styles.chip}
-                  textStyle={styles.chipText}
-                  onPress={() => {
-                    setQuery(qq.query);
-                    void runSearch(qq.query, true, 0);
-                  }}>
-                  {qq.label}
-                </Chip>
-              ))}
-            </ScrollView>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
+            {quickQueries.map((qq) => (
+              <Chip
+                key={qq.label}
+                compact
+                style={styles.chip}
+                textStyle={styles.chipText}
+                onPress={() => {
+                  setQuery(qq.query);
+                  void runSearch(qq.query, true, 0);
+                }}>
+                {qq.label}
+              </Chip>
+            ))}
+            <Chip
+              compact
+              icon="google"
+              style={styles.webChip}
+              textStyle={styles.chipText}
+              onPress={() => void handleOpenGoogleImages(false)}>
+              Google
+            </Chip>
+            <Chip
+              compact
+              icon="creative-commons"
+              style={styles.webChip}
+              textStyle={styles.chipText}
+              onPress={() => void handleOpenGoogleImages(true)}>
+              Google (Free)
+            </Chip>
+            <Chip
+              compact
+              icon="link-variant"
+              style={showUrlInput ? styles.webChipActive : styles.webChip}
+              textStyle={styles.chipText}
+              onPress={() => setShowUrlInput((v) => !v)}>
+              Paste URL
+            </Chip>
+          </ScrollView>
+          {showUrlInput && (
+            <View style={styles.urlRow}>
+              <TextInput
+                mode="outlined"
+                dense
+                placeholder="https://example.com/cover.jpg"
+                placeholderTextColor="#717171"
+                value={pastedUrl}
+                onChangeText={setPastedUrl}
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={styles.urlInput}
+                outlineColor="#333333"
+                activeOutlineColor={Colors.primary}
+                textColor="#FFFFFF"
+                onSubmitEditing={() => void handleUsePastedUrl()}
+              />
+              <Button
+                mode="contained"
+                compact
+                loading={!!savingId && savingId.startsWith('url_')}
+                disabled={!!savingId}
+                buttonColor={Colors.primary}
+                textColor="#FFFFFF"
+                onPress={() => void handleUsePastedUrl()}>
+                Use
+              </Button>
+            </View>
+          )}
+          {errorMsg && (
+            <Text variant="labelSmall" style={styles.errorText}>
+              {errorMsg}
+            </Text>
           )}
         </View>
 
@@ -122,14 +217,14 @@ export function OnlineImagePickerModal({
           </View>
         ) : items.length === 0 ? (
           <View style={styles.center}>
-            <Text variant="bodyMedium" style={styles.muted}>
-              No images found. Try a broader search query.
+            <Text variant="bodyMedium" style={[styles.muted, { textAlign: 'center' }]}>
+              No images found. Try a broader query, or tap Google above and paste the image URL.
             </Text>
           </View>
         ) : (
           <ScrollView contentContainerStyle={styles.scrollContent}>
             <Text variant="labelSmall" style={[styles.muted, { marginBottom: 8 }]}>
-              {items.length} results • Tap any photo to preview full screen
+              {items.length} results • iTunes, Openverse, Wikimedia & Wikipedia
             </Text>
             <View style={styles.grid}>
               {items.map((img) => {
@@ -239,9 +334,30 @@ const styles = StyleSheet.create({
   chip: {
     backgroundColor: '#1F1F1F',
   },
+  webChip: {
+    backgroundColor: '#1A2438',
+  },
+  webChipActive: {
+    backgroundColor: Colors.primary,
+  },
   chipText: {
     color: '#EEEEEE',
     fontSize: 12,
+  },
+  urlRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 10,
+  },
+  urlInput: {
+    flex: 1,
+    backgroundColor: '#181818',
+    fontSize: 13,
+  },
+  errorText: {
+    color: '#FF7070',
+    marginTop: 8,
   },
   center: {
     flex: 1,

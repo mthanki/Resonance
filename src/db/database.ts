@@ -665,6 +665,10 @@ export async function loadSettings(): Promise<AppSettings> {
         merged.sortKey = parsed as AppSettings['sortKey'];
       } else if (r.key === 'sortDesc' && typeof parsed === 'boolean') {
         merged.sortDesc = parsed;
+      } else if (r.key === 'pinnedTileIds' && Array.isArray(parsed)) {
+        merged.pinnedTileIds = parsed.filter((x): x is string => typeof x === 'string');
+      } else if (r.key === 'hiddenTileIds' && Array.isArray(parsed)) {
+        merged.hiddenTileIds = parsed.filter((x): x is string => typeof x === 'string');
       }
     } catch {
       // ignore corrupted entry

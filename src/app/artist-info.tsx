@@ -59,7 +59,7 @@ export default function ArtistInfoScreen() {
       setBio(res);
       setLoadingBio(false);
     });
-    void searchArtistImagesPage(artistName, 0, 24).then((page) => {
+    void searchArtistImagesPage(artistName, 0, 20).then((page) => {
       if (!active) return;
       setImages(page.items);
       setNextOffset(page.nextOffset);
@@ -72,7 +72,7 @@ export default function ArtistInfoScreen() {
 
   const handleSearchImages = () => {
     setLoadingImgs(true);
-    void searchArtistImagesPage(imgQuery, 0, 24).then((page) => {
+    void searchArtistImagesPage(imgQuery, 0, 20).then((page) => {
       setImages(page.items);
       setNextOffset(page.nextOffset);
       setLoadingImgs(false);
@@ -82,7 +82,7 @@ export default function ArtistInfoScreen() {
   const handleLoadMoreImages = () => {
     if (nextOffset === null || loadingMoreImgs) return;
     setLoadingMoreImgs(true);
-    void searchArtistImagesPage(imgQuery, nextOffset, 24).then((page) => {
+    void searchArtistImagesPage(imgQuery, nextOffset, 20).then((page) => {
       setImages((prev) => {
         const seen = new Set(prev.map((x) => x.id));
         return [...prev, ...page.items.filter((x) => !seen.has(x.id))];

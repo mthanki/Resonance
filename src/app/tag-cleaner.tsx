@@ -8,7 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AlbumArt } from '@/components/AlbumArt';
 import { EditTrackDialog } from '@/components/EditTrackDialog';
 import { OnlineImagePickerModal } from '@/components/OnlineImagePickerModal';
-import { WIKI_HEADERS, searchArtistImagesPage } from '@/services/artistLookup';
+import { downloadImageWithFallback, searchArtistImagesPage } from '@/services/artistLookup';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { Colors } from '@/theme/tokens';
@@ -48,7 +48,7 @@ export default function TagCleanerScreen() {
     }
     const safeId = track.id.replace(/[^a-zA-Z0-9_-]/g, '_');
     const dest = new File(customDir, `${safeId}_${Date.now()}_hq.jpg`);
-    const downloaded = await File.downloadFileAsync(imageUrl, dest, { headers: WIKI_HEADERS });
+    const downloaded = await downloadImageWithFallback(imageUrl, dest);
     await updateTrackMeta(track.id, {
       title: track.title,
       artist: track.artist,
