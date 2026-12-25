@@ -8,7 +8,7 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import Slider from '@react-native-community/slider';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BackHandler, Dimensions, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { Chip, IconButton, ProgressBar, Surface, Text, TouchableRipple } from 'react-native-paper';
@@ -38,7 +38,7 @@ const { height: SCREEN_H, width: SCREEN_W } = Dimensions.get('window');
 const MINI_HEIGHT = 64;
 const ART_SIZE = Math.min(SCREEN_W - 48, 340);
 const QUEUE_SHEET_HEIGHT = Math.round(SCREEN_H * 0.72);
-const QUEUE_PEEK_HEIGHT = 44;
+const QUEUE_PEEK_HEIGHT = 56;
 
 const SPRING_CONFIG = {
   damping: 26,
@@ -176,8 +176,31 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
   const [seeking, setSeeking] = useState(false);
   const [seekPreview, setSeekPreview] = useState(0);
   const [showQueue, setShowQueue] = useState(false);
+  const [isQueueDragging, setIsQueueDragging] = useState(false);
   const queueSheetY = useSharedValue(QUEUE_SHEET_HEIGHT);
   const queueDragStartY = useSharedValue(QUEUE_SHEET_HEIGHT);
+  const activeDragIndex = useSharedValue(-1);
+  const activeDragTarget = useSharedValue(-1);
+  const activeDragY = useSharedValue(0);
+  const dragCommitPendingRef = useRef(false);
+
+  // Reset drag shared values in the same commit as the reordered queue array (zero flicker)
+  useLayoutEffect(() => {
+    if (dragCommitPendingRef.current) {
+      dragCommitPendingRef.current = false;
+      activeDragIndex.set(-1);
+      activeDragTarget.set(-1);
+      activeDragY.set(0);
+    }
+  }, [queue, activeDragIndex, activeDragTarget, activeDragY]);
+
+  const handleQueueMove = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      dragCommitPendingRef.current = true;
+      moveQueueItem(fromIndex, toIndex);
+    },
+    [moveQueueItem]
+  );
   const [sleepOpen, setSleepOpen] = useState(false);
   const [playlistOpen, setPlaylistOpen] = useState(false);
   const [lyricsOpen, setLyricsOpen] = useState(false);
@@ -651,7 +674,7 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
               style={[
                 styles.queueSheet,
                 {
-                  height: QUEUE_SHEET_HEIGHT + QUEUE_PEEK_HEIGHT,
+                  height: QUEUE_SHEET_HEIGHT + QUEUE_PEEK_HEIGHT + Math.max(insets.bottom, 12),
                   paddingBottom: Math.max(insets.bottom, 12),
                 },
                 queueSheetAnimStyle,
@@ -676,7 +699,10 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
               <Text variant="labelSmall" style={styles.queueHint}>
                 Drag handle to reorder • Swipe left to remove
               </Text>
-              <ScrollView style={styles.queueList} contentContainerStyle={styles.queueContent}>
+              <ScrollView
+                scrollEnabled={!isQueueDragging}
+                style={styles.queueList}
+                contentContainerStyle={styles.queueContent}>
                 {queue.map((item, idx) => (
                   <QueueItemRow
                     key={`${item.id}_${idx}`}
@@ -685,9 +711,13 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
                     totalCount={queue.length}
                     isCurrent={idx === currentIndex}
                     accent={palette.accent}
+                    activeDragIndex={activeDragIndex}
+                    activeDragTarget={activeDragTarget}
+                    activeDragY={activeDragY}
+                    onDragStateChange={setIsQueueDragging}
                     onPress={() => skipToQueueIndex(idx)}
                     onRemove={removeFromQueue}
-                    onMove={moveQueueItem}
+                    onMove={handleQueueMove}
                   />
                 ))}
               </ScrollView>
@@ -978,7 +1008,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     marginTop: 14,
-    marginBottom: QUEUE_PEEK_HEIGHT + 6,
+    marginBottom: QUEUE_PEEK_HEIGHT - 4,
   },
   utilityBtn: {
     width: 58,
@@ -1010,8 +1040,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#0E121A',
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
-    borderTopWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.16)',
     overflow: 'hidden',
   },
   queueSheetHeader: {
@@ -1020,7 +1048,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingBottom: 6,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: 'rgba(255, 255, 255, 0.1)',
+    borderBottomColor: 'rgba(255, 255, 255, 0.06)',
   },
   queueSheetTitleRow: {
     width: '100%',

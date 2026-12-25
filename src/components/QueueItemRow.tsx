@@ -1,10 +1,11 @@
-import React from 'react';
+import React, { useLayoutEffect } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { Text, TouchableRipple } from 'react-native-paper';
 import Animated, {
+  type SharedValue,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
@@ -16,6 +17,8 @@ import type { Track } from '@/types/music';
 import { formatDuration } from '@/utils/format';
 
 export const QUEUE_ROW_HEIGHT = 60;
+export const QUEUE_ROW_GAP = 4; // marginVertical: 2 top + 2 bottom
+export const QUEUE_ROW_STRIDE = QUEUE_ROW_HEIGHT + QUEUE_ROW_GAP;
 
 interface QueueItemRowProps {
   item: Track;
@@ -23,6 +26,10 @@ interface QueueItemRowProps {
   totalCount: number;
   isCurrent: boolean;
   accent: string;
+  activeDragIndex: SharedValue<number>;
+  activeDragTarget: SharedValue<number>;
+  activeDragY: SharedValue<number>;
+  onDragStateChange: (dragging: boolean) => void;
   onPress: () => void;
   onRemove: (index: number) => void;
   onMove: (fromIndex: number, toIndex: number) => void;
@@ -34,13 +41,20 @@ export function QueueItemRow({
   totalCount,
   isCurrent,
   accent,
+  activeDragIndex,
+  activeDragTarget,
+  activeDragY,
+  onDragStateChange,
   onPress,
   onRemove,
   onMove,
 }: QueueItemRowProps) {
   const translateX = useSharedValue(0);
-  const translateY = useSharedValue(0);
-  const isDragging = useSharedValue(false);
+
+  // Reset horizontal swipe offset if this slot receives a different item after remove/reorder
+  useLayoutEffect(() => {
+    translateX.set(0);
+  }, [item.id, index, translateX]);
 
   const triggerRemove = () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -58,11 +72,16 @@ export function QueueItemRow({
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
   };
 
-  // Swipe left to remove
+  const triggerSlotTickHaptic = () => {
+    void Haptics.selectionAsync();
+  };
+
+  // Swipe left to remove (disabled while any row is being reordered)
   const swipeGesture = Gesture.Pan()
     .activeOffsetX([-14, 14])
     .failOffsetY([-12, 12])
     .onUpdate((e) => {
+      if (activeDragIndex.value !== -1) return;
       if (e.translationX < 0) {
         translateX.set(e.translationX);
       } else {
@@ -70,43 +89,124 @@ export function QueueItemRow({
       }
     })
     .onEnd((e) => {
+      if (activeDragIndex.value !== -1) {
+        translateX.set(0);
+        return;
+      }
       if (e.translationX < -90 || e.velocityX < -600) {
-        translateX.set(withTiming(-420, { duration: 160 }, () => {
-          runOnJS(triggerRemove)();
-        }));
+        translateX.set(
+          withTiming(-420, { duration: 160 }, (finished) => {
+            if (finished) {
+              runOnJS(triggerRemove)();
+            }
+          })
+        );
       } else {
         translateX.set(withTiming(0, { duration: 160 }));
       }
     });
 
-  // Drag handle up/down to reorder
+  // Drag handle up/down to reorder with live sibling displacement
   const dragGesture = Gesture.Pan()
-    .activeOffsetY([-4, 4])
-    .failOffsetX([-20, 20])
+    .minDistance(0)
+    .activeOffsetY([-2, 2])
+    .failOffsetX([-24, 24])
+    .shouldCancelWhenOutside(false)
+    .onBegin(() => {
+      runOnJS(onDragStateChange)(true);
+    })
     .onStart(() => {
-      isDragging.set(true);
+      activeDragIndex.set(index);
+      activeDragTarget.set(index);
+      activeDragY.set(0);
       runOnJS(triggerDragStartHaptic)();
     })
     .onUpdate((e) => {
-      translateY.set(e.translationY);
+      const minY = -index * QUEUE_ROW_STRIDE;
+      const maxY = (totalCount - 1 - index) * QUEUE_ROW_STRIDE;
+      const clampedY = Math.max(minY, Math.min(maxY, e.translationY));
+      activeDragY.set(clampedY);
+
+      const deltaRows = Math.round(clampedY / QUEUE_ROW_STRIDE);
+      const nextTarget = Math.max(0, Math.min(totalCount - 1, index + deltaRows));
+      if (nextTarget !== activeDragTarget.value) {
+        activeDragTarget.set(nextTarget);
+        runOnJS(triggerSlotTickHaptic)();
+      }
     })
-    .onEnd((e) => {
-      const deltaRows = Math.round(e.translationY / QUEUE_ROW_HEIGHT);
-      const targetIdx = Math.max(0, Math.min(totalCount - 1, index + deltaRows));
-      isDragging.set(false);
-      translateY.set(0);
-      runOnJS(triggerMove)(targetIdx);
+    .onEnd(() => {
+      const finalTarget = activeDragTarget.value;
+      if (finalTarget < 0 || finalTarget >= totalCount || finalTarget === index) {
+        activeDragY.set(
+          withTiming(0, { duration: 120 }, (finished) => {
+            if (finished && activeDragIndex.value === index) {
+              activeDragIndex.set(-1);
+              activeDragTarget.set(-1);
+              activeDragY.set(0);
+            }
+          })
+        );
+        return;
+      }
+      const snapY = (finalTarget - index) * QUEUE_ROW_STRIDE;
+      activeDragY.set(
+        withTiming(snapY, { duration: 120 }, (finished) => {
+          if (finished && activeDragIndex.value === index) {
+            runOnJS(triggerMove)(finalTarget);
+          }
+        })
+      );
+    })
+    .onFinalize((_, success) => {
+      runOnJS(onDragStateChange)(false);
+      if (!success && activeDragIndex.value === index) {
+        activeDragIndex.set(-1);
+        activeDragTarget.set(-1);
+        activeDragY.set(0);
+      }
     });
 
-  const rowStyle = useAnimatedStyle(() => ({
-    transform: [
-      { translateX: translateX.value },
-      { translateY: translateY.value },
-      { scale: isDragging.value ? 1.02 : 1 },
-    ],
-    zIndex: isDragging.value ? 50 : 1,
-    elevation: isDragging.value ? 8 : 0,
-    opacity: isDragging.value ? 0.94 : 1,
+  // Outer vertical displacement & elevation (never clipped by swipe-to-delete overflow)
+  const outerReorderStyle = useAnimatedStyle(() => {
+    const from = activeDragIndex.value;
+    const to = activeDragTarget.value;
+
+    if (from === -1) {
+      return {
+        transform: [{ translateY: 0 }, { scale: 1 }],
+        zIndex: 1,
+        elevation: 0,
+        opacity: 1,
+      };
+    }
+
+    if (from === index) {
+      return {
+        transform: [{ translateY: activeDragY.value }, { scale: 1.025 }],
+        zIndex: 100,
+        elevation: 10,
+        opacity: 0.96,
+      };
+    }
+
+    let shift = 0;
+    if (from < to && index > from && index <= to) {
+      shift = -QUEUE_ROW_STRIDE;
+    } else if (from > to && index >= to && index < from) {
+      shift = QUEUE_ROW_STRIDE;
+    }
+
+    return {
+      transform: [{ translateY: withTiming(shift, { duration: 150 }) }, { scale: 1 }],
+      zIndex: 1,
+      elevation: 0,
+      opacity: 1,
+    };
+  });
+
+  // Inner horizontal swipe-left delete translation
+  const swipeRowStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: translateX.value }],
   }));
 
   const deleteBgStyle = useAnimatedStyle(() => ({
@@ -114,74 +214,81 @@ export function QueueItemRow({
   }));
 
   return (
-    <View style={styles.outerWrap}>
-      {/* Red delete reveal behind row when swiping left */}
-      <Animated.View style={[styles.deleteBackdrop, deleteBgStyle]}>
-        <MaterialCommunityIcons name="trash-can-outline" size={22} color="#FFFFFF" />
-        <Text variant="labelSmall" style={styles.deleteText}>
-          Remove
-        </Text>
-      </Animated.View>
-
-      <GestureDetector gesture={swipeGesture}>
-        <Animated.View style={[styles.rowWrap, rowStyle]}>
-          <TouchableRipple
-            onPress={onPress}
-            style={[
-              styles.queueRow,
-              isCurrent && {
-                backgroundColor: `${accent}22`,
-                borderColor: `${accent}55`,
-                borderWidth: 1,
-              },
-            ]}>
-            <View style={styles.queueRowInner}>
-              <AlbumArt
-                trackId={item.id}
-                contentUri={item.contentUri}
-                artworkUri={item.artworkUri}
-                size={42}
-                radius={8}
-                fit="cover"
-              />
-              <View style={styles.queueMeta}>
-                <Text
-                  variant="bodyMedium"
-                  numberOfLines={1}
-                  style={[
-                    styles.queueTitle,
-                    isCurrent && { color: accent, fontWeight: '700' },
-                  ]}>
-                  {item.title}
-                </Text>
-                <Text variant="bodySmall" numberOfLines={1} style={styles.queueArtist}>
-                  {item.artist}
-                </Text>
-              </View>
-              <Text variant="labelSmall" style={styles.queueDur}>
-                {formatDuration(item.durationMs)}
-              </Text>
-              <GestureDetector gesture={dragGesture}>
-                <View style={styles.dragHandle}>
-                  <MaterialCommunityIcons
-                    name="drag-horizontal-variant"
-                    size={22}
-                    color="rgba(255,255,255,0.55)"
-                  />
-                </View>
-              </GestureDetector>
-            </View>
-          </TouchableRipple>
+    <Animated.View style={[styles.outerWrap, outerReorderStyle]}>
+      <View style={styles.clipWrap}>
+        {/* Red delete reveal behind row when swiping left */}
+        <Animated.View style={[styles.deleteBackdrop, deleteBgStyle]}>
+          <MaterialCommunityIcons name="trash-can-outline" size={22} color="#FFFFFF" />
+          <Text variant="labelSmall" style={styles.deleteText}>
+            Remove
+          </Text>
         </Animated.View>
-      </GestureDetector>
-    </View>
+
+        <GestureDetector gesture={swipeGesture}>
+          <Animated.View style={[styles.rowWrap, swipeRowStyle]}>
+            <TouchableRipple
+              onPress={onPress}
+              style={[
+                styles.queueRow,
+                isCurrent && {
+                  backgroundColor: `${accent}22`,
+                  borderColor: `${accent}55`,
+                  borderWidth: 1,
+                },
+              ]}>
+              <View style={styles.queueRowInner}>
+                <AlbumArt
+                  trackId={item.id}
+                  contentUri={item.contentUri}
+                  artworkUri={item.artworkUri}
+                  size={42}
+                  radius={8}
+                  fit="cover"
+                />
+                <View style={styles.queueMeta}>
+                  <Text
+                    variant="bodyMedium"
+                    numberOfLines={1}
+                    style={[
+                      styles.queueTitle,
+                      isCurrent && { color: accent, fontWeight: '700' },
+                    ]}>
+                    {item.title}
+                  </Text>
+                  <Text variant="bodySmall" numberOfLines={1} style={styles.queueArtist}>
+                    {item.artist}
+                  </Text>
+                </View>
+                <Text variant="labelSmall" style={styles.queueDur}>
+                  {formatDuration(item.durationMs)}
+                </Text>
+                <GestureDetector gesture={dragGesture}>
+                  <View style={styles.dragHandle}>
+                    <MaterialCommunityIcons
+                      name="drag-horizontal-variant"
+                      size={22}
+                      color="rgba(255,255,255,0.55)"
+                    />
+                  </View>
+                </GestureDetector>
+              </View>
+            </TouchableRipple>
+          </Animated.View>
+        </GestureDetector>
+      </View>
+    </Animated.View>
   );
 }
 
 const styles = StyleSheet.create({
   outerWrap: {
     position: 'relative',
-    marginVertical: 2,
+    height: QUEUE_ROW_HEIGHT,
+    marginVertical: QUEUE_ROW_GAP / 2,
+    borderRadius: 12,
+  },
+  clipWrap: {
+    flex: 1,
     borderRadius: 12,
     overflow: 'hidden',
   },
@@ -200,12 +307,14 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   rowWrap: {
+    flex: 1,
     backgroundColor: '#0A0D14',
     borderRadius: 12,
   },
   queueRow: {
+    flex: 1,
     borderRadius: 12,
-    minHeight: QUEUE_ROW_HEIGHT,
+    height: QUEUE_ROW_HEIGHT,
     justifyContent: 'center',
   },
   queueRowInner: {

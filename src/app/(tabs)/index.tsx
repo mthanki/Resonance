@@ -282,11 +282,12 @@ export default function HomeScreen() {
                                 fit="cover"
                               />
                               {isPinned && (
-                                <View style={styles.pinBadge}>
+                                <View style={styles.pinBadge} pointerEvents="none">
                                   <MaterialCommunityIcons
                                     name="pin"
-                                    size={12}
-                                    color={Colors.onPrimary}
+                                    size={11}
+                                    color="rgba(255, 255, 255, 0.92)"
+                                    style={styles.pinIcon}
                                   />
                                 </View>
                               )}
@@ -490,16 +491,19 @@ const styles = StyleSheet.create({
   },
   pinBadge: {
     position: 'absolute',
-    top: 5,
-    right: 5,
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: Colors.primary,
+    top: 4,
+    right: 4,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: 'rgba(0, 0, 0, 0.52)',
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1.5,
-    borderColor: 'rgba(0, 0, 0, 0.6)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255, 255, 255, 0.28)',
+  },
+  pinIcon: {
+    transform: [{ rotate: '45deg' }],
   },
   tileTitle: {
     color: '#FFFFFF',
