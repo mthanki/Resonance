@@ -75,6 +75,8 @@ interface PlayerState {
   playShuffled: (tracks: Track[]) => void;
   playNext: (track: Track) => void;
   addToQueueEnd: (track: Track) => void;
+  removeFromQueue: (index: number) => void;
+  moveQueueItem: (fromIndex: number, toIndex: number) => void;
   togglePlayPause: () => void;
   seekTo: (positionMs: number) => void;
   skipToNext: () => void;
@@ -119,7 +121,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       positionMs: 0,
       isPlaying: true,
     });
-    ResonanceAudio.setQueueAndPlay(tracks.map(toPayload), safeIdx, 0);
+    // Defer heavy native serialization so tap feedback & UI update are instant
+    setTimeout(() => {
+      if (get().currentTrackId === target.id && get().queue === tracks) {
+        ResonanceAudio.setQueueAndPlay(tracks.map(toPayload), safeIdx, 0);
+      }
+    }, 0);
   },
 
   playShuffled: (tracks) => {
@@ -154,6 +161,57 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
     set({ queue: [...q, track] });
     ResonanceAudio.addToQueueEnd(toPayload(track));
+  },
+
+  removeFromQueue: (index) => {
+    const state = get();
+    const q = state.queue;
+    if (index < 0 || index >= q.length) return;
+    const nextQ = q.filter((_, i) => i !== index);
+    if (nextQ.length === 0) {
+      set({ queue: [], currentIndex: 0, currentTrackId: null, isPlaying: false, positionMs: 0, durationMs: 0 });
+      return;
+    }
+    let nextIdx = state.currentIndex;
+    if (index < state.currentIndex) {
+      nextIdx = state.currentIndex - 1;
+    } else if (index === state.currentIndex) {
+      nextIdx = Math.min(index, nextQ.length - 1);
+      const target = nextQ[nextIdx];
+      resetSession(target.id, target.durationMs);
+      set({ queue: nextQ, currentIndex: nextIdx, currentTrackId: target.id, durationMs: target.durationMs, positionMs: 0 });
+      setTimeout(() => ResonanceAudio.setQueueAndPlay(nextQ.map(toPayload), nextIdx, 0), 0);
+      return;
+    }
+    set({ queue: nextQ, currentIndex: nextIdx });
+    setTimeout(() => ResonanceAudio.setQueueAndPlay(nextQ.map(toPayload), nextIdx, state.positionMs), 0);
+  },
+
+  moveQueueItem: (fromIndex, toIndex) => {
+    const state = get();
+    const q = state.queue;
+    if (
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      fromIndex >= q.length ||
+      toIndex < 0 ||
+      toIndex >= q.length
+    ) {
+      return;
+    }
+    const nextQ = [...q];
+    const [moved] = nextQ.splice(fromIndex, 1);
+    nextQ.splice(toIndex, 0, moved);
+    let nextIdx = state.currentIndex;
+    if (state.currentIndex === fromIndex) {
+      nextIdx = toIndex;
+    } else if (fromIndex < state.currentIndex && toIndex >= state.currentIndex) {
+      nextIdx = state.currentIndex - 1;
+    } else if (fromIndex > state.currentIndex && toIndex <= state.currentIndex) {
+      nextIdx = state.currentIndex + 1;
+    }
+    set({ queue: nextQ, currentIndex: nextIdx });
+    setTimeout(() => ResonanceAudio.setQueueAndPlay(nextQ.map(toPayload), nextIdx, state.positionMs), 0);
   },
 
   togglePlayPause: () => {

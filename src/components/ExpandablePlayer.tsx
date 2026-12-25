@@ -114,6 +114,8 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
   const skipToNext = usePlayerStore((s) => s.skipToNext);
   const skipToPrevious = usePlayerStore((s) => s.skipToPrevious);
   const skipToQueueIndex = usePlayerStore((s) => s.skipToQueueIndex);
+  const removeFromQueue = usePlayerStore((s) => s.removeFromQueue);
+  const moveQueueItem = usePlayerStore((s) => s.moveQueueItem);
   const cycleRepeatMode = usePlayerStore((s) => s.cycleRepeatMode);
   const toggleShuffle = usePlayerStore((s) => s.toggleShuffle);
 
@@ -419,6 +421,31 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
                         <Text variant="labelSmall" style={styles.queueDur}>
                           {formatDuration(item.durationMs)}
                         </Text>
+                        <View style={styles.queueActions}>
+                          <IconButton
+                            icon="chevron-up"
+                            size={18}
+                            disabled={idx === 0}
+                            iconColor={idx === 0 ? 'rgba(255,255,255,0.2)' : Colors.textMuted}
+                            style={styles.queueActionBtn}
+                            onPress={() => moveQueueItem(idx, idx - 1)}
+                          />
+                          <IconButton
+                            icon="chevron-down"
+                            size={18}
+                            disabled={idx === queue.length - 1}
+                            iconColor={idx === queue.length - 1 ? 'rgba(255,255,255,0.2)' : Colors.textMuted}
+                            style={styles.queueActionBtn}
+                            onPress={() => moveQueueItem(idx, idx + 1)}
+                          />
+                          <IconButton
+                            icon="close"
+                            size={16}
+                            iconColor={Colors.textMuted}
+                            style={styles.queueActionBtn}
+                            onPress={() => removeFromQueue(idx)}
+                          />
+                        </View>
                       </View>
                     </TouchableRipple>
                   );
@@ -892,14 +919,18 @@ const styles = StyleSheet.create({
   },
   utilityRow: {
     flexDirection: 'row',
-    justifyContent: 'space-around',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     marginTop: 14,
     marginBottom: 6,
   },
   utilityBtn: {
+    flex: 1,
     borderRadius: 12,
-    paddingHorizontal: 18,
+    paddingHorizontal: 2,
     paddingVertical: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   utilityInner: {
     alignItems: 'center',
@@ -941,5 +972,15 @@ const styles = StyleSheet.create({
   queueDur: {
     color: Colors.textSubtle,
     fontVariant: ['tabular-nums'],
+    marginRight: 2,
+  },
+  queueActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  queueActionBtn: {
+    margin: 0,
+    width: 28,
+    height: 28,
   },
 });
