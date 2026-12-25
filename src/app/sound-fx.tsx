@@ -13,7 +13,7 @@ import { useSettingsStore } from '@/store/useSettingsStore';
 import { Colors } from '@/theme/tokens';
 
 /**
- * Full-screen PC / Dolby-inspired Sound Profile tuner (dedicated route, not a popup).
+ * Full-screen Sound FX & DSP Profile tuner (dedicated route, not a popup).
  */
 export default function SoundFxScreen() {
   const insets = useSafeAreaInsets();
@@ -44,7 +44,7 @@ export default function SoundFxScreen() {
         <IconButton icon="arrow-left" iconColor={Colors.text} onPress={() => router.back()} />
         <View style={styles.headerText}>
           <Text variant="titleLarge" style={styles.title}>
-            Sound FX & PC Profile
+            Sound FX & EQ
           </Text>
           <Text variant="labelSmall" style={styles.subtitle}>
             Output: {outputLabel}
@@ -66,11 +66,11 @@ export default function SoundFxScreen() {
           styles.scrollContent,
           { paddingBottom: currentTrackId ? 124 : Math.max(insets.bottom, 32) },
         ]}>
-        {/* OReality / System FX stacking hint */}
+        {/* System audio FX stacking hint */}
         <Surface style={styles.tipCard} elevation={1}>
           <MaterialCommunityIcons name="information-outline" size={20} color={Colors.primaryBright} />
           <Text variant="bodySmall" style={styles.tipText}>
-            Resonance&apos;s DSP runs inside the app <Text style={styles.tipBold}>before</Text> system audio (like realme OReality). Turn OReality <Text style={styles.tipBold}>off</Text> when testing this profile so effects don&apos;t double-stack.
+            Resonance&apos;s DSP runs inside the app <Text style={styles.tipBold}>before</Text> your device&apos;s system audio effects. Turn system enhancements <Text style={styles.tipBold}>off</Text> when tuning this profile so effects don&apos;t double-stack.
           </Text>
         </Surface>
 
@@ -137,7 +137,7 @@ export default function SoundFxScreen() {
 
         <Divider style={styles.divider} />
 
-        {/* PC / Dolby-Style Modules (NOT just EQ!) */}
+        {/* DSP Processing Modules */}
         <Text variant="labelLarge" style={styles.sectionLabel}>
           PROCESSING MODULES
         </Text>
@@ -175,7 +175,7 @@ export default function SoundFxScreen() {
             <View style={styles.toggleMeta}>
               <Text variant="bodyMedium" style={styles.rowLabel}>Sub-Bass Synthesis</Text>
               <Text variant="bodySmall" style={styles.toggleSub}>
-                Controlled low-end weight inspired by Windows Bass Boost
+                Controlled low-end weight with protective peak limiting
               </Text>
             </View>
             <Switch
@@ -219,7 +219,7 @@ export default function SoundFxScreen() {
             <View style={styles.toggleMeta}>
               <Text variant="bodyMedium" style={styles.rowLabel}>Auto-Switch for Speakers</Text>
               <Text variant="bodySmall" style={styles.toggleSub}>
-                Uses Lenovo 81VW curve on speakers, Balanced on earphones
+                Uses Speaker Voicing on speakers, Balanced on earphones
               </Text>
             </View>
             <Switch

@@ -651,6 +651,17 @@ export async function loadSettings(): Promise<AppSettings> {
       const parsed = JSON.parse(r.value);
       if (r.key === 'enhancement' && parsed && typeof parsed === 'object') {
         merged.enhancement = { ...merged.enhancement, ...parsed };
+        const validPresets = new Set([
+          'headphone_balanced',
+          'speaker_curve',
+          'dynamic_surround',
+          'warm',
+          'detailed',
+          'custom',
+        ]);
+        if (!validPresets.has(merged.enhancement.preset)) {
+          merged.enhancement.preset = 'speaker_curve';
+        }
       } else if (r.key === 'minDurationSeconds' && typeof parsed === 'number') {
         merged.minDurationSeconds = parsed;
       } else if (r.key === 'excludedFolders' && Array.isArray(parsed)) {

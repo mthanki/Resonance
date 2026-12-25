@@ -11,7 +11,7 @@ import { useSettingsStore } from '@/store/useSettingsStore';
 import { Colors } from '@/theme/tokens';
 
 /**
- * Full control sheet for Resonance's Windows/Dolby-inspired audio DSP chain.
+ * Full control sheet for Resonance's multi-stage audio DSP chain.
  */
 export function EnhanceSheet() {
   const visible = useSettingsStore((s) => s.enhanceSheetOpen);
@@ -45,10 +45,10 @@ export function EnhanceSheet() {
           <View style={styles.header}>
             <View style={styles.headerLeft}>
               <Text variant="titleLarge" style={styles.title}>
-                Windows Sound Enhance
+                Sound Enhance
               </Text>
               <Text variant="bodySmall" style={styles.subtitle}>
-                Dolby DAX3-style 20-band EQ • MBC Leveler • Limiter
+                20-band EQ • MBC Leveler • Peak Limiter
               </Text>
             </View>
             <Switch
@@ -70,7 +70,7 @@ export function EnhanceSheet() {
             <Text variant="labelSmall" style={styles.outputText}>
               Output: {outputLabel}
               {cfg.autoSwitchOutput && outputDevice === 'speaker' && cfg.preset === 'headphone_balanced'
-                ? ' (Auto: Lenovo 81VW curve)'
+                ? ' (Auto: Speaker Voicing)'
                 : ''}
             </Text>
           </View>
@@ -137,7 +137,7 @@ export function EnhanceSheet() {
 
           <Divider style={styles.divider} />
 
-          {/* Dolby DAX3 / Home Theater sub-toggles */}
+          {/* DSP processing sub-toggles */}
           <View style={styles.toggleRow}>
             <View style={styles.toggleMeta}>
               <Text variant="bodyMedium" style={styles.rowLabel}>Volume Leveler</Text>
@@ -182,7 +182,7 @@ export function EnhanceSheet() {
             <View style={styles.toggleMeta}>
               <Text variant="bodyMedium" style={styles.rowLabel}>Bass Boost</Text>
               <Text variant="bodySmall" style={styles.toggleSub}>
-                Extra sub-bass punch inspired by Windows enhancements
+                Extra sub-bass punch with protective peak limiting
               </Text>
             </View>
             <Switch
@@ -208,7 +208,7 @@ export function EnhanceSheet() {
             <View style={styles.toggleMeta}>
               <Text variant="bodyMedium" style={styles.rowLabel}>Auto-Switch for Speakers</Text>
               <Text variant="bodySmall" style={styles.toggleSub}>
-                Uses Lenovo 81VW curve on speakers, Balanced on earphones
+                Uses Speaker Voicing on speakers, Balanced on earphones
               </Text>
             </View>
             <Switch

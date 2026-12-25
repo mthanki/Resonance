@@ -1,6 +1,6 @@
 export type EnhancementPreset =
   | 'headphone_balanced'
-  | 'lenovo_81vw'
+  | 'speaker_curve'
   | 'dynamic_surround'
   | 'warm'
   | 'detailed'

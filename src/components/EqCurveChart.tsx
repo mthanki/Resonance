@@ -15,7 +15,7 @@ interface Props {
 }
 
 /**
- * Live 20-band frequency response visualizer for Resonance's Dolby/Windows-inspired DSP.
+ * Live 20-band frequency response visualizer for Resonance's audio DSP.
  */
 export function EqCurveChart({ preset, intensity, enabled, customBands10, height = 112 }: Props) {
   const width = 320;

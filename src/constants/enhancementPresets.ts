@@ -1,6 +1,6 @@
 import type { EnhancementConfig, EnhancementPreset } from '../../modules/resonance-audio';
 
-// Exact 20 center frequencies from Lenovo 81VW Dolby DAX3 tuning XML (fs=48000 Hz)
+// 20 logarithmically spaced center frequencies (fs=48000 Hz)
 export const BAND_20_FREQS = [
   47, 141, 234, 328, 469, 656, 844, 1031, 1313, 1688,
   2250, 3000, 3750, 4688, 5813, 7125, 9000, 11250, 13875, 19688,
@@ -10,11 +10,11 @@ export const BAND_10_LABELS = [
   '31', '63', '125', '250', '500', '1k', '2k', '4k', '8k', '16k',
 ] as const;
 
-const LENOVO_81VW_L_Q4 = [
+const SPEAKER_CURVE_L_Q4 = [
   0, 137, 144, 115, 65, -12, -104, -72, 4, 41,
   14, 41, -6, 36, -20, 32, 39, 60, 92, 32,
 ];
-const LENOVO_81VW_R_Q4 = [
+const SPEAKER_CURVE_R_Q4 = [
   0, 137, 144, 115, -3, -18, -51, -14, 36, 68,
   30, 41, -36, 16, -33, 12, 43, 83, 102, 32,
 ];
@@ -41,8 +41,8 @@ function normalizeIeq(rawQ4: number[], refMeanDb: number, scale: number, maxDb: 
 
 export function getPresetCurve20Db(preset: EnhancementPreset, customBands10?: number[]): number[] {
   switch (preset) {
-    case 'lenovo_81vw':
-      return LENOVO_81VW_L_Q4.map((l, i) => clamp(((l + LENOVO_81VW_R_Q4[i]) * 0.5) / 16, -6, 6));
+    case 'speaker_curve':
+      return SPEAKER_CURVE_L_Q4.map((l, i) => clamp(((l + SPEAKER_CURVE_R_Q4[i]) * 0.5) / 16, -6, 6));
     case 'headphone_balanced':
       return [
         1.8, 1.4, 0.5, -0.8, -0.8, -0.3, 0.0, 0.0, 0.2, 0.6,
@@ -96,15 +96,15 @@ export const ENHANCEMENT_PRESETS: PresetMeta[] = [
     id: 'headphone_balanced',
     label: 'Headphone Balanced',
     shortLabel: 'Balanced',
-    description: 'Dolby Headphone IEQ target — warm low end, crisp vocals, smooth highs.',
+    description: 'Balanced headphone target — warm low end, crisp vocals, smooth highs.',
     icon: 'headphones',
   },
   {
-    id: 'lenovo_81vw',
-    label: 'Lenovo 81VW Curve',
-    shortLabel: 'Laptop',
-    description: 'Exact 20-band VLLDP curve captured from your Lenovo laptop speakers.',
-    icon: 'laptop',
+    id: 'speaker_curve',
+    label: 'Speaker Voicing',
+    shortLabel: 'Speaker',
+    description: 'Tuned 20-band curve tailored to lift clarity and presence on small speakers.',
+    icon: 'speaker',
   },
   {
     id: 'dynamic_surround',
@@ -124,7 +124,7 @@ export const ENHANCEMENT_PRESETS: PresetMeta[] = [
     id: 'detailed',
     label: 'Detailed',
     shortLabel: 'Detailed',
-    description: 'Airy clarity and crisp separation inspired by Dolby IEQ Detailed.',
+    description: 'Airy clarity and crisp separation with lifted upper mids and treble.',
     icon: 'auto-fix',
   },
   {

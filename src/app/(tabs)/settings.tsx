@@ -85,7 +85,7 @@ export default function SettingsScreen() {
         {/* Audio Enhancement */}
         <List.Subheader style={styles.subheader}>AUDIO ENHANCEMENT</List.Subheader>
         <List.Item
-          title="Windows Sound Enhance"
+          title="Sound Enhance"
           description={
             settings.enhancement.enabled
               ? `${activePreset?.label ?? 'Balanced'} • ${Math.round(settings.enhancement.intensity * 100)}%`
@@ -104,7 +104,7 @@ export default function SettingsScreen() {
           onPress={() => router.push('/sound-fx')}
         />
         <List.Item
-          title="Open Sound FX & PC Profile Tuner"
+          title="Open Sound FX & EQ Tuner"
           description="Full screen: Spatial Stage, Bass, Leveler, Profiles & 10-band EQ"
           titleStyle={styles.itemTitle}
           descriptionStyle={styles.itemDesc}

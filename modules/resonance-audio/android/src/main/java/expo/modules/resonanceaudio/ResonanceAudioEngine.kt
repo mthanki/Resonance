@@ -16,7 +16,7 @@ import kotlin.math.sqrt
 
 data class EnhancementConfig(
   val enabled: Boolean = false,
-  val preset: String = "headphone_balanced", // headphone_balanced | lenovo_81vw | dynamic_surround | warm | detailed | custom
+  val preset: String = "headphone_balanced", // headphone_balanced | speaker_curve | dynamic_surround | warm | detailed | custom
   val intensity: Float = 0.65f,              // 0.0 .. 1.0
   val volumeLeveler: Boolean = false,        // OFF by default so dynamics stay clean & punchy
   val surroundEnabled: Boolean = false,
@@ -28,8 +28,8 @@ data class EnhancementConfig(
 )
 
 /**
- * Clean, transparent Windows/Dolby-inspired DSP chain for Android:
- *   1. Pre-EQ (20 bands matching Lenovo 81VW Dolby DAX3 fs=48000 Hz)
+ * Clean, transparent multi-stage DSP chain for Android:
+ *   1. Pre-EQ (20 logarithmically spaced bands up to 19.7 kHz at fs=48000 Hz)
  *   2. Optional 4-band MBC Volume Leveler (OFF by default to prevent muddiness/pumping)
  *   3. Post-EQ (user 10-band custom offsets interpolated smoothly onto 20 bands)
  *   4. Transparent protective true-peak Limiter (threshold -0.3 dBFS, postGain 0 dB)
@@ -48,12 +48,12 @@ class ResonanceAudioEngine(private val context: Context) {
       if (i < 19) sqrt(BAND_20_FREQS[i] * BAND_20_FREQS[i + 1]) else 22000f
     }
 
-    // Raw Lenovo 81VW VLLDP L/R speaker curves (Q4 dB: divide by 16 for dB)
-    private val LENOVO_81VW_L_Q4 = floatArrayOf(
+    // Reference stereo speaker voicing curves (Q4 dB: divide by 16 for dB)
+    private val SPEAKER_CURVE_L_Q4 = floatArrayOf(
       0f, 137f, 144f, 115f, 65f, -12f, -104f, -72f, 4f, 41f,
       14f, 41f, -6f, 36f, -20f, 32f, 39f, 60f, 92f, 32f
     )
-    private val LENOVO_81VW_R_Q4 = floatArrayOf(
+    private val SPEAKER_CURVE_R_Q4 = floatArrayOf(
       0f, 137f, 144f, 115f, -3f, -18f, -51f, -14f, 36f, 68f,
       30f, 41f, -36f, 16f, -33f, 12f, 43f, 83f, 102f, 32f
     )
@@ -64,9 +64,9 @@ class ResonanceAudioEngine(private val context: Context) {
 
     private val MBC_CUTOFFS = floatArrayOf(160f, 800f, 4000f, 22000f)
 
-    private fun meanLenovoSpeakerCurveDb(): FloatArray {
+    private fun meanSpeakerCurveDb(): FloatArray {
       return FloatArray(20) { i ->
-        (((LENOVO_81VW_L_Q4[i] + LENOVO_81VW_R_Q4[i]) * 0.5f) / 16f).coerceIn(-6f, 6f)
+        (((SPEAKER_CURVE_L_Q4[i] + SPEAKER_CURVE_R_Q4[i]) * 0.5f) / 16f).coerceIn(-6f, 6f)
       }
     }
 
@@ -76,7 +76,7 @@ class ResonanceAudioEngine(private val context: Context) {
      */
     fun getPresetCurveDb(preset: String): FloatArray {
       return when (preset) {
-        "lenovo_81vw" -> meanLenovoSpeakerCurveDb()
+        "speaker_curve" -> meanSpeakerCurveDb()
         "headphone_balanced" -> floatArrayOf(
           1.8f, 1.4f, 0.5f, -0.8f, -0.8f, -0.3f, 0.0f, 0.0f, 0.2f, 0.6f,
           1.0f, 1.2f, 1.0f, 0.8f, 0.9f, 1.2f, 1.6f, 1.8f, 1.3f, 0.6f
@@ -233,7 +233,7 @@ class ResonanceAudioEngine(private val context: Context) {
     if (config.preset == "custom") return "custom"
     val output = getOutputDeviceType()
     return if (output == "speaker" && config.preset == "headphone_balanced") {
-      "lenovo_81vw"
+      "speaker_curve"
     } else {
       config.preset
     }

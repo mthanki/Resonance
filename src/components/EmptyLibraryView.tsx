@@ -26,7 +26,7 @@ export function EmptyLibraryView() {
       </Text>
       <Text variant="bodyMedium" style={styles.body}>
         {isExpoGoOrWeb
-          ? 'Resonance uses a custom native Kotlin module for MediaStore scanning, Media3 background playback, and Windows/Dolby-style DynamicsProcessing audio enhancement.'
+          ? 'Resonance uses a custom native Kotlin module for MediaStore scanning, Media3 background playback, and DynamicsProcessing audio enhancement.'
           : !hasPermission
           ? 'Grant audio storage access so Resonance can automatically discover every song across internal storage and SD cards — 100% offline.'
           : 'Add MP3, FLAC, M4A, OGG, or WAV files to your device, adjust the minimum clip length in Settings, or pick a hidden .nomedia folder.'}
