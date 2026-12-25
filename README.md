@@ -1,6 +1,6 @@
 # Resonance
 
-**Offline-first Android music player** built with **React Native**, **Expo (SDK 58)**, **Material Design 3** (AMOLED Black + Electric Blue), and a custom native Kotlin audio & scanner module (`modules/resonance-audio`).
+**Offline-first Android music player** built with **React Native**, **Expo (SDK 58)**, **Material Design 3** (AMOLED Black + Red & White), and a custom native Kotlin audio & scanner module (`modules/resonance-audio`).
 
 ## Highlights
 - **Offline-first & private**: Uses local Android `MediaStore` + `expo-sqlite` — no accounts, no tracking, no analytics, no proprietary SDKs.
