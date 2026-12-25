@@ -88,7 +88,7 @@ export function OnlineImagePickerModal({
 
         <View style={styles.searchWrap}>
           <Searchbar
-            placeholder="Search Wikimedia Commons..."
+            placeholder="Search any image online..."
             value={query}
             onChangeText={setQuery}
             onSubmitEditing={() => void runSearch(query, true, 0)}

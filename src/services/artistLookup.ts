@@ -63,8 +63,8 @@ export async function lookupArtistInfo(artistName: string): Promise<ArtistBioRes
 }
 
 /**
- * Paginated Wikimedia Commons image search (24 photos per page, endless Load More).
- * 100% free, generous public API, NO API key or account required.
+ * Generic open image search (no API key, no safe-search / NSFW filter).
+ * Uses Openverse (with mature=true) and falls back to Wikimedia Commons.
  */
 export async function searchArtistImagesPage(
   query: string,
@@ -73,6 +73,36 @@ export async function searchArtistImagesPage(
 ): Promise<ArtistImagePage> {
   const q = query.trim();
   if (!q) return { items: [], nextOffset: null };
+
+  // 1. Openverse generic open image search (mature=true disables filtering)
+  try {
+    const page = Math.floor(offset / limit) + 1;
+    const ovUrl =
+      `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}` +
+      `&page_size=${limit}&page=${page}&mature=true`;
+    const res = await fetch(ovUrl, { headers: WIKI_HEADERS });
+    if (res.ok) {
+      const data = await res.json();
+      const results = Array.isArray(data?.results) ? data.results : [];
+      const items: ArtistImageCandidate[] = results
+        .filter((r: any) => typeof r?.url === 'string' && r.url.startsWith('http'))
+        .map((r: any) => ({
+          id: `ov_${r.id}`,
+          title: String(r.title ?? q),
+          thumbUrl: r.thumbnail || r.url,
+          fullUrl: r.url,
+        }));
+      if (items.length > 0) {
+        const pageCount = typeof data?.page_count === 'number' ? data.page_count : page;
+        const nextOffset = page < pageCount ? offset + limit : null;
+        return { items, nextOffset };
+      }
+    }
+  } catch {
+    // Fall through to Wikimedia Commons
+  }
+
+  // 2. Fallback: Wikimedia Commons (no API key, unfiltered)
   try {
     const url =
       `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*` +
