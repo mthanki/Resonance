@@ -21,6 +21,11 @@
       "android": {
         "buildType": "app-bundle"
       }
+    },
+    "release-apk": {
+      "android": {
+        "buildType": "apk"
+      }
     }
   }
 }

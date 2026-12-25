@@ -1,0 +1,1 @@
+Offline Android music player with EQ, smart playlists, lyrics, and custom art.

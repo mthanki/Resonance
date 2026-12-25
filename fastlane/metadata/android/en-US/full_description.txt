@@ -1,0 +1,11 @@
+Resonance is a fast, modern, privacy-friendly offline music player for Android built with Material Design 3 and AMOLED dark styling.
+
+Features:
+- Plays local audio across internal storage and SD cards (MP3, FLAC, M4A/AAC, OGG/Opus, WAV, ALAC) with zero tracking or accounts.
+- Swipeable 3x3 Quick Picks home grid with pinning, hiding, and shuffle refresh.
+- Interactive expandable Now Playing screen with a draggable Up Next queue bottom sheet, drag-and-drop reordering, and swipe-left remove.
+- Smart playlists (Most Played, Recently Played, Heavy Rotation, Never Played, Favorites, Forgotten Gems, Long Tracks) plus custom playlists and JSON backup/restore.
+- Sound enhancement engine with 20-band Pre/Post EQ, multi-band compressor, limiter, bass boost, virtualizer, presets, and custom 10-band EQ.
+- Built-in metadata editor, batch Cover & Tag Cleaner, and an interactive pan/pinch-zoom square image cropper.
+- Optional user-initiated online lookups for artist info, lyrics, and cover art (iTunes, Openverse, Wikipedia, Wikimedia Commons) cached locally for offline use.
+- Drive / Big Buttons mode, sleep timer, playback speed & pitch controls, duplicate finder, and home screen widget.

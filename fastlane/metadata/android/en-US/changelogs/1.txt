@@ -1,0 +1,6 @@
+Initial F-Droid release of Resonance v1.0.0:
+- Offline library scanning, playlists, and JSON backup/restore
+- Sound enhancement engine with 20-band DynamicsProcessing EQ
+- Quick Picks with pin/hide/refresh persistence
+- Draggable queue bottom sheet with live reorder and swipe-to-remove
+- Cover & tag editor with interactive square image cropper and multi-source image search

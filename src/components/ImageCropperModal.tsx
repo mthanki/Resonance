@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Dimensions, Image, Modal, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Dimensions, Modal, StyleSheet, View } from 'react-native';
 import Slider from '@react-native-community/slider';
 import { File } from 'expo-file-system';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
@@ -13,6 +13,7 @@ const { width: SCREEN_W } = Dimensions.get('window');
 const CROP_SIZE = Math.min(SCREEN_W - 40, 340);
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 4;
+const MAX_PREVIEW_PX = 2048;
 const MAX_OUTPUT_PX = 1024;
 
 interface Props {
@@ -31,6 +32,7 @@ export function ImageCropperModal({
   onCancel,
 }: Props) {
   const insets = useSafeAreaInsets();
+  const [displayUri, setDisplayUri] = useState<string | null>(null);
   const [imgSize, setImgSize] = useState<{ width: number; height: number } | null>(null);
   const [zoomUi, setZoomUi] = useState(1);
   const [saving, setSaving] = useState(false);
@@ -53,25 +55,55 @@ export function ImageCropperModal({
     setZoomUi(1);
   }, [zoom, tx, ty]);
 
+  // Normalize once through ImageManipulator so EXIF orientation is baked in
+  // and imgSize matches the exact pixel dimensions CropTransformer will crop
+  // (prevents Android Fresco/dp downsampling mismatches that crop the corner).
   useEffect(() => {
-    if (!visible || !imageUri) return;
+    if (!visible || !imageUri) {
+      setDisplayUri(null);
+      setImgSize(null);
+      return;
+    }
+
+    setDisplayUri(null);
     setImgSize(null);
     setErrorMsg(null);
     resetTransform();
 
     let active = true;
-    Image.getSize(
-      imageUri,
-      (w, h) => {
-        if (!active || w <= 0 || h <= 0) return;
-        imgW.set(w);
-        imgH.set(h);
-        setImgSize({ width: w, height: h });
-      },
-      () => {
-        // Fallback: onLoad on <Image> below will populate dimensions
+    (async () => {
+      let context: ReturnType<typeof ImageManipulator.manipulate> | null = null;
+      try {
+        let sourceUri = imageUri;
+        if (!sourceUri.startsWith('file://') && !sourceUri.startsWith('content://')) {
+          sourceUri = new File(imageUri).uri;
+        }
+        context = ImageManipulator.manipulate(sourceUri, {
+          maxWidth: MAX_PREVIEW_PX,
+          maxHeight: MAX_PREVIEW_PX,
+        });
+        const rendered = await context.renderAsync();
+        try {
+          const saved = await rendered.saveAsync({
+            format: SaveFormat.JPEG,
+            compress: 0.95,
+          });
+          if (!active) return;
+          imgW.set(saved.width);
+          imgH.set(saved.height);
+          setImgSize({ width: saved.width, height: saved.height });
+          setDisplayUri(saved.uri);
+        } finally {
+          rendered.release();
+        }
+      } catch (e) {
+        if (!active) return;
+        setErrorMsg(e instanceof Error ? e.message : 'Could not load image for cropping');
+      } finally {
+        context?.release();
       }
-    );
+    })();
+
     return () => {
       active = false;
     };
@@ -146,7 +178,7 @@ export function ImageCropperModal({
   }));
 
   const handleConfirm = async () => {
-    if (!imageUri || !imgSize || saving) return;
+    if (!displayUri || !imgSize || saving) return;
     setSaving(true);
     setErrorMsg(null);
     let context: ReturnType<typeof ImageManipulator.manipulate> | null = null;
@@ -154,12 +186,14 @@ export function ImageCropperModal({
       const w = imgSize.width;
       const h = imgSize.height;
       const currZoom = zoom.value;
+      const currTx = tx.value;
+      const currTy = ty.value;
       const baseScale = Math.max(CROP_SIZE / w, CROP_SIZE / h);
       const dispW = w * baseScale * currZoom;
       const dispH = h * baseScale * currZoom;
 
-      const imgLeft = (CROP_SIZE - dispW) / 2 + tx.value;
-      const imgTop = (CROP_SIZE - dispH) / 2 + ty.value;
+      const imgLeft = (CROP_SIZE - dispW) / 2 + currTx;
+      const imgTop = (CROP_SIZE - dispH) / 2 + currTy;
       const pxPerDisp = w / dispW;
 
       const rawSize = CROP_SIZE * pxPerDisp;
@@ -168,14 +202,17 @@ export function ImageCropperModal({
       const originX = Math.max(0, Math.min(w - cropW, Math.round(-imgLeft * pxPerDisp)));
       const originY = Math.max(0, Math.min(h - cropH, Math.round(-imgTop * pxPerDisp)));
 
-      // Copy content:// URIs if needed or pass directly (ImageManipulator supports file:// & content://)
-      let sourceUri = imageUri;
-      if (!sourceUri.startsWith('file://') && !sourceUri.startsWith('content://')) {
-        sourceUri = new File(imageUri).uri;
+      // If image is already square and untouched, skip redundant crop
+      const isNoOpCrop = originX === 0 && originY === 0 && cropW === w && cropH === h;
+      if (isNoOpCrop && w <= MAX_OUTPUT_PX && h <= MAX_OUTPUT_PX) {
+        await onConfirm(displayUri);
+        return;
       }
 
-      context = ImageManipulator.manipulate(sourceUri);
-      context.crop({ originX, originY, width: cropW, height: cropH });
+      context = ImageManipulator.manipulate(displayUri);
+      if (!isNoOpCrop) {
+        context.crop({ originX, originY, width: cropW, height: cropH });
+      }
       if (cropW > MAX_OUTPUT_PX || cropH > MAX_OUTPUT_PX) {
         context.resize({ width: MAX_OUTPUT_PX, height: MAX_OUTPUT_PX });
       }
@@ -224,24 +261,19 @@ export function ImageCropperModal({
           {/* Square Crop Viewport */}
           <View style={styles.viewportOuter}>
             <View style={[styles.viewport, { width: CROP_SIZE, height: CROP_SIZE }]}>
-              {imageUri ? (
+              {displayUri && imgSize ? (
                 <GestureDetector gesture={composedGesture}>
                   <Animated.View style={[styles.imageStage, { width: CROP_SIZE, height: CROP_SIZE }]}>
                     <Animated.Image
-                      source={{ uri: imageUri }}
-                      resizeMode="cover"
-                      onLoad={(e) => {
-                        const src = e.nativeEvent?.source;
-                        if (src?.width > 0 && src?.height > 0) {
-                          imgW.set(src.width);
-                          imgH.set(src.height);
-                          setImgSize({ width: src.width, height: src.height });
-                        }
-                      }}
+                      source={{ uri: displayUri }}
+                      resizeMode="stretch"
                       style={[
                         {
+                          position: 'absolute',
                           width: baseW,
                           height: baseH,
+                          left: (CROP_SIZE - baseW) / 2,
+                          top: (CROP_SIZE - baseH) / 2,
                         },
                         imageAnimStyle,
                       ]}
@@ -250,7 +282,7 @@ export function ImageCropperModal({
                 </GestureDetector>
               ) : null}
 
-              {!imgSize && (
+              {!imgSize && !errorMsg && (
                 <View style={styles.loadingOverlay} pointerEvents="none">
                   <ActivityIndicator color={Colors.primary} size="large" />
                 </View>
@@ -364,8 +396,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#111111',
   },
   imageStage: {
-    alignItems: 'center',
-    justifyContent: 'center',
+    position: 'relative',
   },
   loadingOverlay: {
     ...StyleSheet.absoluteFill,
