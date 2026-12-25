@@ -397,39 +397,19 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
               </View>
             </GestureDetector>
 
-            {showQueue ? (
-              <ScrollView style={styles.queueList} contentContainerStyle={styles.queueContent}>
-                <Text variant="labelSmall" style={styles.queueHint}>
-                  Drag handle to reorder • Swipe left to remove
-                </Text>
-                {queue.map((item, idx) => (
-                  <QueueItemRow
-                    key={`${item.id}_${idx}`}
-                    item={item}
-                    index={idx}
-                    totalCount={queue.length}
-                    isCurrent={idx === currentIndex}
-                    accent={palette.accent}
-                    onPress={() => skipToQueueIndex(idx)}
-                    onRemove={removeFromQueue}
-                    onMove={moveQueueItem}
-                  />
-                ))}
-              </ScrollView>
-            ) : (
-              <View style={styles.content}>
-                {/* Uncropped Album Art (single tap: Play/Pause, double tap: Favorite, drag down: collapse!) */}
-                <GestureDetector gesture={panGesture}>
-                  <Pressable style={styles.artContainer} onPress={handleArtTap}>
-                    <Animated.View style={artSwapStyle}>
-                      <Surface style={styles.artFrame} elevation={5}>
-                        <AlbumArt
-                          trackId={track.id}
-                          contentUri={track.contentUri}
-                          artworkUri={track.artworkUri}
-                          size={ART_SIZE}
-                          radius={14}
-                          fit="cover"
+            <View style={styles.content}>
+              {/* Uncropped Album Art (single tap: Play/Pause, double tap: Favorite, drag down: collapse, swipe up: queue sheet!) */}
+              <GestureDetector gesture={panGesture}>
+                <Pressable style={styles.artContainer} onPress={handleArtTap}>
+                  <Animated.View style={artSwapStyle}>
+                    <Surface style={styles.artFrame} elevation={5}>
+                      <AlbumArt
+                        trackId={track.id}
+                        contentUri={track.contentUri}
+                        artworkUri={track.artworkUri}
+                        size={ART_SIZE}
+                        radius={14}
+                        fit="cover"
                         />
                       </Surface>
                     </Animated.View>
@@ -598,6 +578,49 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
                       </Text>
                     </View>
                   </TouchableRipple>
+                </View>
+              </View>
+
+            {/* Queue Action Sheet Overlay */}
+            {showQueue && (
+              <View style={styles.queueSheetBackdrop}>
+                <Pressable style={styles.queueSheetDismissArea} onPress={() => setShowQueue(false)} />
+                <View style={[styles.queueSheet, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+                  <GestureDetector gesture={panGesture}>
+                    <View style={styles.queueSheetHeader}>
+                      <View style={styles.handleBar} />
+                      <View style={styles.queueSheetTitleRow}>
+                        <Text variant="titleMedium" style={styles.queueSheetTitle}>
+                          Up Next ({queue.length})
+                        </Text>
+                        <IconButton
+                          icon="close"
+                          size={20}
+                          iconColor={Colors.textMuted}
+                          onPress={() => setShowQueue(false)}
+                          style={{ margin: 0 }}
+                        />
+                      </View>
+                      <Text variant="labelSmall" style={styles.queueHint}>
+                        Drag handle to reorder • Swipe left to remove
+                      </Text>
+                    </View>
+                  </GestureDetector>
+                  <ScrollView style={styles.queueList} contentContainerStyle={styles.queueContent}>
+                    {queue.map((item, idx) => (
+                      <QueueItemRow
+                        key={`${item.id}_${idx}`}
+                        item={item}
+                        index={idx}
+                        totalCount={queue.length}
+                        isCurrent={idx === currentIndex}
+                        accent={palette.accent}
+                        onPress={() => skipToQueueIndex(idx)}
+                        onRemove={removeFromQueue}
+                        onMove={moveQueueItem}
+                      />
+                    ))}
+                  </ScrollView>
                 </View>
               </View>
             )}
@@ -905,17 +928,56 @@ const styles = StyleSheet.create({
     color: Colors.textMuted,
     fontSize: 11.5,
   },
+  queueSheetBackdrop: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: 'rgba(0, 0, 0, 0.58)',
+    justifyContent: 'flex-end',
+    zIndex: 40,
+  },
+  queueSheetDismissArea: {
+    flex: 1,
+  },
+  queueSheet: {
+    height: '72%',
+    backgroundColor: '#0E121A',
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    borderTopWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
+    overflow: 'hidden',
+  },
+  queueSheetHeader: {
+    alignItems: 'center',
+    paddingTop: 10,
+    paddingHorizontal: 16,
+    paddingBottom: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: 'rgba(255, 255, 255, 0.1)',
+  },
+  queueSheetTitleRow: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 6,
+  },
+  queueSheetTitle: {
+    color: '#FFFFFF',
+    fontWeight: '800',
+  },
   queueList: {
     flex: 1,
   },
   queueContent: {
     paddingHorizontal: 12,
+    paddingTop: 8,
     paddingBottom: 24,
   },
   queueHint: {
     color: Colors.textSubtle,
     textAlign: 'center',
-    marginBottom: 8,
+    marginTop: 2,
+    marginBottom: 4,
   },
   queueRow: {
     borderRadius: 12,
