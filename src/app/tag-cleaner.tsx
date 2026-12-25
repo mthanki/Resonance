@@ -7,6 +7,7 @@ import { Button, IconButton, Snackbar, Text } from 'react-native-paper';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AlbumArt } from '@/components/AlbumArt';
 import { EditTrackDialog } from '@/components/EditTrackDialog';
+import { ImageCropperModal } from '@/components/ImageCropperModal';
 import { OnlineImagePickerModal } from '@/components/OnlineImagePickerModal';
 import { downloadImageWithFallback, searchArtistImagesPage } from '@/services/artistLookup';
 import { useLibraryStore } from '@/store/useLibraryStore';
@@ -28,6 +29,7 @@ export default function TagCleanerScreen() {
 
   const [editingTrack, setEditingTrack] = useState<Track | null>(null);
   const [searchTrack, setSearchTrack] = useState<Track | null>(null);
+  const [cropState, setCropState] = useState<{ track: Track; uri: string } | null>(null);
   const [autoRunning, setAutoRunning] = useState(false);
   const [snack, setSnack] = useState<string | null>(null);
 
@@ -165,10 +167,44 @@ export default function TagCleanerScreen() {
         title="Pick Cover Art"
         onSelect={async (img) => {
           if (!searchTrack) return;
-          await saveRemoteCover(searchTrack, img.thumbUrl || img.fullUrl);
-          setSnack(`Updated cover for "${searchTrack.title}"`);
+          const target = searchTrack;
+          const tempDir = new Directory(Paths.cache, 'crop_tmp');
+          if (!tempDir.exists) {
+            tempDir.create({ intermediates: true, idempotent: true });
+          }
+          const destFile = new File(tempDir, `clean_${Date.now()}.jpg`);
+          const downloaded = await downloadImageWithFallback(img.fullUrl || img.thumbUrl, destFile);
+          setCropState({ track: target, uri: downloaded.uri });
         }}
         onDismiss={() => setSearchTrack(null)}
+      />
+
+      <ImageCropperModal
+        visible={!!cropState}
+        imageUri={cropState?.uri ?? null}
+        title="Crop Cover Art"
+        onConfirm={async (croppedUri) => {
+          if (!cropState) return;
+          const target = cropState.track;
+          const customDir = new Directory(Paths.document, 'custom_art');
+          if (!customDir.exists) {
+            customDir.create({ intermediates: true, idempotent: true });
+          }
+          const safeId = target.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+          const dest = new File(customDir, `${safeId}_${Date.now()}_hq.jpg`);
+          new File(croppedUri).copy(dest);
+          await updateTrackMeta(target.id, {
+            title: target.title,
+            artist: target.artist,
+            album: target.album,
+            year: target.year,
+            trackNumber: target.trackNumber,
+            artworkUri: dest.uri,
+          });
+          setCropState(null);
+          setSnack(`Updated cover for "${target.title}"`);
+        }}
+        onCancel={() => setCropState(null)}
       />
 
       <Snackbar visible={!!snack} onDismiss={() => setSnack(null)} duration={2400}>

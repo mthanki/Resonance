@@ -11,10 +11,12 @@ import {
   TouchableRipple,
 } from 'react-native-paper';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Directory, File, Paths } from 'expo-file-system';
+import { ImageCropperModal } from '@/components/ImageCropperModal';
 import { OnlineImagePickerModal } from '@/components/OnlineImagePickerModal';
 import {
   WIKI_HEADERS,
-  cacheArtistImageLocally,
+  downloadImageWithFallback,
   lookupArtistInfo,
   searchArtistImagesPage,
   type ArtistBioResult,
@@ -47,6 +49,7 @@ export default function ArtistInfoScreen() {
   const [loadingImgs, setLoadingImgs] = useState(true);
   const [loadingMoreImgs, setLoadingMoreImgs] = useState(false);
   const [galleryOpen, setGalleryOpen] = useState(false);
+  const [cropUri, setCropUri] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [snackMsg, setSnackMsg] = useState<string | null>(null);
 
@@ -95,13 +98,39 @@ export default function ArtistInfoScreen() {
   const handlePickImage = async (id: string, url: string) => {
     setSavingId(id);
     try {
-      const localUri = await cacheArtistImageLocally(artistName, url);
-      await setArtistImageLocal(artistName, localUri);
-      setSnackMsg('Artist image saved offline!');
+      const tempDir = new Directory(Paths.cache, 'crop_tmp');
+      if (!tempDir.exists) {
+        tempDir.create({ intermediates: true, idempotent: true });
+      }
+      const destFile = new File(tempDir, `artist_${Date.now()}.jpg`);
+      const downloaded = await downloadImageWithFallback(url, destFile);
+      setCropUri(downloaded.uri);
     } catch (e) {
-      setSnackMsg(e instanceof Error ? e.message : 'Failed to save image');
+      setSnackMsg(e instanceof Error ? e.message : 'Failed to load image');
     } finally {
       setSavingId(null);
+    }
+  };
+
+  const handleSaveCroppedArtistImage = async (croppedUri: string) => {
+    try {
+      const artDir = new Directory(Paths.document, 'artist_art');
+      if (!artDir.exists) {
+        artDir.create({ intermediates: true, idempotent: true });
+      }
+      const safeSlug = artistName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 40) || 'artist';
+      const dest = new File(artDir, `${safeSlug}_${Date.now()}.jpg`);
+      new File(croppedUri).copy(dest);
+      await setArtistImageLocal(artistName, dest.uri);
+      setSnackMsg('Artist image saved offline!');
+    } catch (e) {
+      setSnackMsg(e instanceof Error ? e.message : 'Failed to save cropped image');
+    } finally {
+      setCropUri(null);
     }
   };
 
@@ -287,9 +316,17 @@ export default function ArtistInfoScreen() {
         ]}
         title={`${artistName} Photos`}
         onSelect={async (img) => {
-          await handlePickImage(img.id, img.thumbUrl || img.fullUrl);
+          await handlePickImage(img.id, img.fullUrl || img.thumbUrl);
         }}
         onDismiss={() => setGalleryOpen(false)}
+      />
+
+      <ImageCropperModal
+        visible={!!cropUri}
+        imageUri={cropUri}
+        title="Crop Artist Photo"
+        onConfirm={handleSaveCroppedArtistImage}
+        onCancel={() => setCropUri(null)}
       />
 
       <Snackbar

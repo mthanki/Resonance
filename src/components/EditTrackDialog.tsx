@@ -3,6 +3,7 @@ import { Image, ScrollView, StyleSheet, View } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import { Directory, File, Paths } from 'expo-file-system';
 import { Button, Dialog, Portal, Text, TextInput } from 'react-native-paper';
+import { ImageCropperModal } from './ImageCropperModal';
 import { OnlineImagePickerModal } from './OnlineImagePickerModal';
 import { downloadImageWithFallback } from '@/services/artistLookup';
 import { useLibraryStore } from '@/store/useLibraryStore';
@@ -27,6 +28,7 @@ export function EditTrackDialog({ track, onDismiss }: Props) {
   const [trackNum, setTrackNum] = useState('');
   const [previewArt, setPreviewArt] = useState<string | null | undefined>(undefined);
   const [onlinePickerOpen, setOnlinePickerOpen] = useState(false);
+  const [cropUri, setCropUri] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -43,6 +45,17 @@ export function EditTrackDialog({ track, onDismiss }: Props) {
 
   const displayedArt = previewArt !== undefined ? previewArt : track.artworkUri ?? storeArt ?? null;
 
+  const persistCroppedArt = (sourceUri: string) => {
+    const customDir = new Directory(Paths.document, 'custom_art');
+    if (!customDir.exists) {
+      customDir.create({ intermediates: true, idempotent: true });
+    }
+    const safeId = track.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const destFile = new File(customDir, `${safeId}_${Date.now()}_hq.jpg`);
+    new File(sourceUri).copy(destFile);
+    setPreviewArt(destFile.uri);
+  };
+
   const handlePickImage = async () => {
     try {
       const res = await DocumentPicker.getDocumentAsync({
@@ -51,17 +64,7 @@ export function EditTrackDialog({ track, onDismiss }: Props) {
       });
       if (res.canceled || !res.assets?.length) return;
       const pickedUri = res.assets[0].uri;
-
-      // Persist copy with _hq.jpg suffix so it stays forever & passes HQ check
-      const customDir = new Directory(Paths.document, 'custom_art');
-      if (!customDir.exists) {
-        customDir.create();
-      }
-      const safeId = track.id.replace(/[^a-zA-Z0-9_-]/g, '_');
-      const destFile = new File(customDir, `${safeId}_${Date.now()}_hq.jpg`);
-      const srcFile = new File(pickedUri);
-      srcFile.copy(destFile);
-      setPreviewArt(destFile.uri);
+      setCropUri(pickedUri);
     } catch {
       // Ignore cancel or copy failure
     }
@@ -116,6 +119,16 @@ export function EditTrackDialog({ track, onDismiss }: Props) {
                   onPress={() => setOnlinePickerOpen(true)}>
                   Search Online
                 </Button>
+                {displayedArt ? (
+                  <Button
+                    mode="text"
+                    compact
+                    icon="crop"
+                    textColor={Colors.primaryBright}
+                    onPress={() => setCropUri(displayedArt)}>
+                    Crop / Adjust
+                  </Button>
+                ) : null}
                 <Button
                   mode="text"
                   compact
@@ -211,16 +224,26 @@ export function EditTrackDialog({ track, onDismiss }: Props) {
         ]}
         title="Search Cover Art"
         onSelect={async (img) => {
-          const customDir = new Directory(Paths.document, 'custom_art');
-          if (!customDir.exists) {
-            customDir.create({ intermediates: true, idempotent: true });
+          const tempDir = new Directory(Paths.cache, 'crop_tmp');
+          if (!tempDir.exists) {
+            tempDir.create({ intermediates: true, idempotent: true });
           }
-          const safeId = track.id.replace(/[^a-zA-Z0-9_-]/g, '_');
-          const destFile = new File(customDir, `${safeId}_${Date.now()}_hq.jpg`);
-          const downloaded = await downloadImageWithFallback(img.thumbUrl || img.fullUrl, destFile);
-          setPreviewArt(downloaded.uri);
+          const destFile = new File(tempDir, `cover_${Date.now()}.jpg`);
+          const downloaded = await downloadImageWithFallback(img.fullUrl || img.thumbUrl, destFile);
+          setCropUri(downloaded.uri);
         }}
         onDismiss={() => setOnlinePickerOpen(false)}
+      />
+
+      <ImageCropperModal
+        visible={!!cropUri}
+        imageUri={cropUri}
+        title="Crop Cover Art"
+        onConfirm={(croppedUri) => {
+          persistCroppedArt(croppedUri);
+          setCropUri(null);
+        }}
+        onCancel={() => setCropUri(null)}
       />
     </Portal>
   );
