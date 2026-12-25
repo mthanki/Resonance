@@ -37,6 +37,8 @@ import { SpeedPitchModal } from './SpeedPitchModal';
 const { height: SCREEN_H, width: SCREEN_W } = Dimensions.get('window');
 const MINI_HEIGHT = 64;
 const ART_SIZE = Math.min(SCREEN_W - 48, 340);
+const QUEUE_SHEET_HEIGHT = Math.round(SCREEN_H * 0.72);
+const QUEUE_PEEK_HEIGHT = 44;
 
 const SPRING_CONFIG = {
   damping: 26,
@@ -174,6 +176,8 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
   const [seeking, setSeeking] = useState(false);
   const [seekPreview, setSeekPreview] = useState(0);
   const [showQueue, setShowQueue] = useState(false);
+  const queueSheetY = useSharedValue(QUEUE_SHEET_HEIGHT);
+  const queueDragStartY = useSharedValue(QUEUE_SHEET_HEIGHT);
   const [sleepOpen, setSleepOpen] = useState(false);
   const [playlistOpen, setPlaylistOpen] = useState(false);
   const [lyricsOpen, setLyricsOpen] = useState(false);
@@ -250,6 +254,44 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
 
   const setExpandedJs = (val: boolean) => setExpanded(val);
   const setShowQueueJs = (val: boolean) => setShowQueue(val);
+
+  useEffect(() => {
+    queueSheetY.value = withSpring(showQueue ? 0 : QUEUE_SHEET_HEIGHT, SPRING_CONFIG);
+  }, [showQueue, queueSheetY]);
+
+  const queueSheetPanGesture = Gesture.Pan()
+    .activeOffsetY([-6, 6])
+    .failOffsetX([-20, 20])
+    .onStart(() => {
+      queueDragStartY.value = queueSheetY.value;
+    })
+    .onUpdate((e) => {
+      const next = queueDragStartY.value + e.translationY;
+      queueSheetY.value = Math.max(0, Math.min(QUEUE_SHEET_HEIGHT, next));
+    })
+    .onEnd((e) => {
+      const shouldOpen =
+        e.velocityY < -450
+          ? true
+          : e.velocityY > 450
+            ? false
+            : queueSheetY.value < QUEUE_SHEET_HEIGHT * 0.55;
+      queueSheetY.value = withSpring(shouldOpen ? 0 : QUEUE_SHEET_HEIGHT, SPRING_CONFIG);
+      runOnJS(setShowQueueJs)(shouldOpen);
+    });
+
+  const queueSheetAnimStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: queueSheetY.value }],
+  }));
+
+  const queueBackdropAnimStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(
+      queueSheetY.value,
+      [0, QUEUE_SHEET_HEIGHT],
+      [0.6, 0],
+      Extrapolation.CLAMP
+    ),
+  }));
 
   const expandRange = Math.max(200, SCREEN_H - dockBottom - MINI_HEIGHT);
 
@@ -524,7 +566,11 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
 
                 {/* Bottom Utility Row */}
                 <View style={styles.utilityRow}>
-                  <TouchableRipple onPress={() => setLyricsOpen(true)} style={styles.utilityBtn}>
+                  <TouchableRipple
+                    borderless
+                    rippleColor="rgba(255,255,255,0.2)"
+                    onPress={() => setLyricsOpen(true)}
+                    style={styles.utilityBtn}>
                     <View style={styles.utilityInner}>
                       <MaterialCommunityIcons name="script-text-outline" size={21} color={Colors.textMuted} />
                       <Text variant="labelSmall" style={styles.utilityLabel}>
@@ -532,7 +578,11 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
                       </Text>
                     </View>
                   </TouchableRipple>
-                  <TouchableRipple onPress={() => setSpeedOpen(true)} style={styles.utilityBtn}>
+                  <TouchableRipple
+                    borderless
+                    rippleColor="rgba(255,255,255,0.2)"
+                    onPress={() => setSpeedOpen(true)}
+                    style={styles.utilityBtn}>
                     <View style={styles.utilityInner}>
                       <MaterialCommunityIcons name="speedometer" size={21} color={Colors.textMuted} />
                       <Text variant="labelSmall" style={styles.utilityLabel}>
@@ -540,7 +590,11 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
                       </Text>
                     </View>
                   </TouchableRipple>
-                  <TouchableRipple onPress={() => setPlaylistOpen(true)} style={styles.utilityBtn}>
+                  <TouchableRipple
+                    borderless
+                    rippleColor="rgba(255,255,255,0.2)"
+                    onPress={() => setPlaylistOpen(true)}
+                    style={styles.utilityBtn}>
                     <View style={styles.utilityInner}>
                       <MaterialCommunityIcons name="playlist-plus" size={21} color={Colors.textMuted} />
                       <Text variant="labelSmall" style={styles.utilityLabel}>
@@ -548,7 +602,11 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
                       </Text>
                     </View>
                   </TouchableRipple>
-                  <TouchableRipple onPress={() => setSleepOpen(true)} style={styles.utilityBtn}>
+                  <TouchableRipple
+                    borderless
+                    rippleColor="rgba(255,255,255,0.2)"
+                    onPress={() => setSleepOpen(true)}
+                    style={styles.utilityBtn}>
                     <View style={styles.utilityInner}>
                       <MaterialCommunityIcons
                         name="sleep"
@@ -566,6 +624,8 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
                     </View>
                   </TouchableRipple>
                   <TouchableRipple
+                    borderless
+                    rippleColor="rgba(255,255,255,0.2)"
                     onPress={() => {
                       setExpanded(false);
                       router.push('/drive' as never);
@@ -581,49 +641,57 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
                 </View>
               </View>
 
-            {/* Queue Action Sheet Overlay */}
-            {showQueue && (
-              <View style={styles.queueSheetBackdrop}>
-                <Pressable style={styles.queueSheetDismissArea} onPress={() => setShowQueue(false)} />
-                <View style={[styles.queueSheet, { paddingBottom: Math.max(insets.bottom, 12) }]}>
-                  <GestureDetector gesture={panGesture}>
-                    <View style={styles.queueSheetHeader}>
-                      <View style={styles.handleBar} />
-                      <View style={styles.queueSheetTitleRow}>
-                        <Text variant="titleMedium" style={styles.queueSheetTitle}>
-                          Up Next ({queue.length})
-                        </Text>
-                        <IconButton
-                          icon="close"
-                          size={20}
-                          iconColor={Colors.textMuted}
-                          onPress={() => setShowQueue(false)}
-                          style={{ margin: 0 }}
-                        />
-                      </View>
-                      <Text variant="labelSmall" style={styles.queueHint}>
-                        Drag handle to reorder • Swipe left to remove
-                      </Text>
-                    </View>
-                  </GestureDetector>
-                  <ScrollView style={styles.queueList} contentContainerStyle={styles.queueContent}>
-                    {queue.map((item, idx) => (
-                      <QueueItemRow
-                        key={`${item.id}_${idx}`}
-                        item={item}
-                        index={idx}
-                        totalCount={queue.length}
-                        isCurrent={idx === currentIndex}
-                        accent={palette.accent}
-                        onPress={() => skipToQueueIndex(idx)}
-                        onRemove={removeFromQueue}
-                        onMove={moveQueueItem}
-                      />
-                    ))}
-                  </ScrollView>
-                </View>
-              </View>
-            )}
+            {/* Always-mounted interactive Queue Bottom Sheet (follows finger 1:1!) */}
+            <Animated.View
+              pointerEvents={showQueue ? 'auto' : 'none'}
+              style={[styles.queueSheetBackdrop, queueBackdropAnimStyle]}>
+              <Pressable style={StyleSheet.absoluteFill} onPress={() => setShowQueue(false)} />
+            </Animated.View>
+            <Animated.View
+              style={[
+                styles.queueSheet,
+                {
+                  height: QUEUE_SHEET_HEIGHT + QUEUE_PEEK_HEIGHT,
+                  paddingBottom: Math.max(insets.bottom, 12),
+                },
+                queueSheetAnimStyle,
+              ]}>
+              <GestureDetector gesture={queueSheetPanGesture}>
+                <Pressable
+                  onPress={() => setShowQueue((q) => !q)}
+                  style={styles.queueSheetHeader}>
+                  <View style={styles.handleBar} />
+                  <View style={styles.queueSheetTitleRow}>
+                    <Text variant="labelLarge" style={styles.queueSheetTitle}>
+                      Up Next • {queue.length}
+                    </Text>
+                    <MaterialCommunityIcons
+                      name={showQueue ? 'chevron-down' : 'chevron-up'}
+                      size={20}
+                      color={Colors.textMuted}
+                    />
+                  </View>
+                </Pressable>
+              </GestureDetector>
+              <Text variant="labelSmall" style={styles.queueHint}>
+                Drag handle to reorder • Swipe left to remove
+              </Text>
+              <ScrollView style={styles.queueList} contentContainerStyle={styles.queueContent}>
+                {queue.map((item, idx) => (
+                  <QueueItemRow
+                    key={`${item.id}_${idx}`}
+                    item={item}
+                    index={idx}
+                    totalCount={queue.length}
+                    isCurrent={idx === currentIndex}
+                    accent={palette.accent}
+                    onPress={() => skipToQueueIndex(idx)}
+                    onRemove={removeFromQueue}
+                    onMove={moveQueueItem}
+                  />
+                ))}
+              </ScrollView>
+            </Animated.View>
           </View>
         </Animated.View>
 
@@ -910,15 +978,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     marginTop: 14,
-    marginBottom: 6,
+    marginBottom: QUEUE_PEEK_HEIGHT + 6,
   },
   utilityBtn: {
-    flex: 1,
-    borderRadius: 12,
-    paddingHorizontal: 2,
-    paddingVertical: 8,
+    width: 58,
+    height: 58,
+    borderRadius: 29,
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
   },
   utilityInner: {
     alignItems: 'center',
@@ -930,20 +998,20 @@ const styles = StyleSheet.create({
   },
   queueSheetBackdrop: {
     ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(0, 0, 0, 0.58)',
-    justifyContent: 'flex-end',
-    zIndex: 40,
-  },
-  queueSheetDismissArea: {
-    flex: 1,
+    backgroundColor: '#000000',
+    zIndex: 35,
   },
   queueSheet: {
-    height: '72%',
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 40,
     backgroundColor: '#0E121A',
-    borderTopLeftRadius: 26,
-    borderTopRightRadius: 26,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
     borderTopWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.14)',
+    borderColor: 'rgba(255, 255, 255, 0.16)',
     overflow: 'hidden',
   },
   queueSheetHeader: {
