@@ -4,6 +4,7 @@ import type {
   EnhancementConfig,
   EnhancementSupport,
   OutputDeviceType,
+  PlaybackErrorEvent,
   PlaybackSnapshot,
   QueueTrackPayload,
   RepeatMode,
@@ -17,6 +18,7 @@ type ResonanceNativeEvents = {
   onLibraryChanged: (event: { timestamp: number }) => void;
   onOutputDeviceChanged: (event: { outputDevice: OutputDeviceType }) => void;
   onSleepTimerTick: (event: { remainingSeconds: number }) => void;
+  onPlaybackError: (event: PlaybackErrorEvent) => void;
 };
 
 interface ResonanceNativeModuleInterface {

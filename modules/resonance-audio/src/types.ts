@@ -83,6 +83,12 @@ export interface TrackTransitionEvent {
   reason: number;
 }
 
+export interface PlaybackErrorEvent {
+  trackId: string | null;
+  errorCode: string;
+  message: string;
+}
+
 export interface ArtworkPalette {
   primary: string;
   secondary: string;

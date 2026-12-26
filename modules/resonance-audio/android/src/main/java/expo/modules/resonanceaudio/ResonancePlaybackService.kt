@@ -21,7 +21,11 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
@@ -39,6 +43,7 @@ interface PlaybackEventListener {
   fun onPlaybackStateChanged(snapshot: Map<String, Any?>)
   fun onTrackTransition(trackId: String?, index: Int, reason: Int)
   fun onSleepTimerTick(remainingSeconds: Int)
+  fun onPlaybackError(trackId: String?, errorCode: String, message: String)
 }
 
 @OptIn(UnstableApi::class)
@@ -148,11 +153,18 @@ class ResonancePlaybackService : MediaSessionService() {
       .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
       .build()
 
-    val exo = ExoPlayer.Builder(this)
+    val renderersFactory = DefaultRenderersFactory(this)
+      .setEnableDecoderFallback(true)
+    val extractorsFactory = DefaultExtractorsFactory()
+    val mediaSourceFactory = DefaultMediaSourceFactory(this, extractorsFactory)
+
+    val exo = ExoPlayer.Builder(this, renderersFactory)
+      .setMediaSourceFactory(mediaSourceFactory)
       .setAudioAttributes(audioAttributes, true)
       .setHandleAudioBecomingNoisy(pauseOnDisconnect)
       .setWakeMode(C.WAKE_MODE_LOCAL)
       .build()
+    exo.setSeekParameters(SeekParameters.EXACT)
 
     audioEngine = ResonanceAudioEngine(this).also { engine ->
       engine.updateConfig(pendingEnhancementConfig)
@@ -211,7 +223,22 @@ class ResonancePlaybackService : MediaSessionService() {
       }
 
       override fun onPlayerError(error: PlaybackException) {
-        ResonanceLogger.e("Service", "ExoPlayer error code=${error.errorCodeName}: ${error.message}", error)
+        val codeName = error.errorCodeName
+        ResonanceLogger.e("Service", "ExoPlayer error code=$codeName: ${error.message}", error)
+        val friendlyMessage = when (error.errorCode) {
+          PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+          PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+          PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
+          PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+          PlaybackException.ERROR_CODE_DECODING_FAILED,
+          PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
+            "Couldn't play this file yet — it may still be downloading or corrupted."
+          else -> error.message ?: "Playback error ($codeName)"
+        }
+        val trackId = exo.currentMediaItem?.mediaId
+        safeNotify {
+          eventListener?.onPlaybackError(trackId, codeName, friendlyMessage)
+        }
         emitSnapshot()
       }
     })
@@ -480,7 +507,25 @@ class ResonancePlaybackService : MediaSessionService() {
       play()
     }
   }
-  fun seekTo(positionMs: Long) { player?.seekTo(positionMs.coerceAtLeast(0L)); emitSnapshot() }
+  fun seekTo(positionMs: Long) {
+    val exo = player ?: return
+    val dur = exo.duration
+    val target = if (dur > 0L) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
+    if (exo.playbackState == Player.STATE_READY && !exo.isCurrentMediaItemSeekable) {
+      ResonanceLogger.w("Service", "seekTo($target) called on non-seekable track id=${exo.currentMediaItem?.mediaId}")
+      safeNotify {
+        eventListener?.onPlaybackError(
+          exo.currentMediaItem?.mediaId,
+          "UNSEEKABLE",
+          "This audio file doesn't contain seek info (missing duration/index)."
+        )
+      }
+      emitSnapshot()
+      return
+    }
+    exo.seekTo(target)
+    emitSnapshot()
+  }
   fun skipToNext() {
     val exo = player ?: return
     if (exo.hasNextMediaItem()) exo.seekToNextMediaItem()

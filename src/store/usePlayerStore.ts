@@ -29,6 +29,13 @@ let sessionTrackDurationMs = 0;
 let sessionListenMs = 0;
 let sessionLastTickMs = 0;
 let sessionRecordedPlay = false;
+let pendingSeekTargetMs: number | null = null;
+let pendingSeekUntilMs = 0;
+
+function clearPendingSeek() {
+  pendingSeekTargetMs = null;
+  pendingSeekUntilMs = 0;
+}
 
 function resetSession(trackId: string | null, durationMs: number) {
   sessionTrackId = trackId;
@@ -70,6 +77,7 @@ interface PlayerState {
   sleepTimerSeconds: number;
   outputDevice: OutputDeviceType;
   nowPlayingOpen: boolean;
+  playbackError: string | null;
 
   playTracks: (tracks: Track[], startIndex?: number) => void;
   playShuffled: (tracks: Track[]) => void;
@@ -90,6 +98,8 @@ interface PlayerState {
   handleTrackTransition: (trackId: string | null, index: number, reason: number) => void;
   setOutputDevice: (device: OutputDeviceType) => void;
   setSleepTimerSeconds: (sec: number) => void;
+  handlePlaybackError: (message: string) => void;
+  clearPlaybackError: () => void;
 }
 
 export const usePlayerStore = create<PlayerState>((set, get) => ({
@@ -105,12 +115,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   sleepTimerSeconds: 0,
   outputDevice: 'headphones',
   nowPlayingOpen: false,
+  playbackError: null,
 
   playTracks: (tracks, startIndex = 0) => {
     if (!tracks.length) return;
     const safeIdx = Math.max(0, Math.min(tracks.length - 1, startIndex));
     const target = tracks[safeIdx];
     finalizeOutgoingSession(true);
+    clearPendingSeek();
     resetSession(target.id, target.durationMs);
 
     set({
@@ -234,12 +246,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   seekTo: (positionMs) => {
     const clamped = Math.max(0, Math.min(get().durationMs || positionMs, positionMs));
+    pendingSeekTargetMs = clamped;
+    pendingSeekUntilMs = Date.now() + 900;
     set({ positionMs: clamped });
     ResonanceAudio.seekTo(clamped);
   },
 
   skipToNext: () => {
     finalizeOutgoingSession(true);
+    clearPendingSeek();
     ResonanceAudio.skipToNext();
   },
 
@@ -248,6 +263,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       get().seekTo(0);
     } else {
       finalizeOutgoingSession(true);
+      clearPendingSeek();
       ResonanceAudio.skipToPrevious();
     }
   },
@@ -256,6 +272,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const q = get().queue;
     if (index < 0 || index >= q.length) return;
     finalizeOutgoingSession(true);
+    clearPendingSeek();
     resetSession(q[index].id, q[index].durationMs);
     set({ currentIndex: index, currentTrackId: q[index].id, positionMs: 0, durationMs: q[index].durationMs });
     ResonanceAudio.skipToIndex(index);
@@ -314,10 +331,21 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
     sessionLastTickMs = now;
 
+    let nextPositionMs = snapshot.positionMs;
+    if (pendingSeekTargetMs !== null && now < pendingSeekUntilMs) {
+      if (Math.abs(snapshot.positionMs - pendingSeekTargetMs) <= 1500) {
+        clearPendingSeek();
+      } else {
+        nextPositionMs = pendingSeekTargetMs;
+      }
+    } else if (pendingSeekTargetMs !== null) {
+      clearPendingSeek();
+    }
+
     set({
       isPlaying: snapshot.isPlaying,
       isBuffering: snapshot.isBuffering,
-      positionMs: snapshot.positionMs,
+      positionMs: nextPositionMs,
       durationMs: snapshot.durationMs > 0 ? snapshot.durationMs : get().durationMs,
       currentTrackId: activeId,
       currentIndex: snapshot.currentIndex,
@@ -329,6 +357,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   handleTrackTransition: (trackId, index, reason) => {
+    clearPendingSeek();
     // reason 2 = MEDIA_ITEM_TRANSITION_REASON_SEEK (manual skip)
     if (trackId !== sessionTrackId) {
       finalizeOutgoingSession(reason === 2);
@@ -345,4 +374,6 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   setOutputDevice: (outputDevice) => set({ outputDevice }),
   setSleepTimerSeconds: (sleepTimerSeconds) => set({ sleepTimerSeconds }),
+  handlePlaybackError: (message) => set({ playbackError: message, isPlaying: false, isBuffering: false }),
+  clearPlaybackError: () => set({ playbackError: null }),
 }));

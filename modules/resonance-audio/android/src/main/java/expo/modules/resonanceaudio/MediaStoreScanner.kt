@@ -58,7 +58,10 @@ class MediaStoreScanner(private val context: Context) {
       projection.add(MediaStore.Audio.Media.BITRATE)
     }
 
-    val selection = "${MediaStore.Audio.Media.DURATION} >= ? AND (${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.MIME_TYPE} LIKE 'audio/%')"
+    val pendingClause = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      " AND (${MediaStore.Audio.Media.IS_PENDING} = 0 OR ${MediaStore.Audio.Media.IS_PENDING} IS NULL)"
+    } else ""
+    val selection = "(${MediaStore.Audio.Media.DURATION} >= ? OR ${MediaStore.Audio.Media.DURATION} IS NULL) AND (${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.MIME_TYPE} LIKE 'audio/%')$pendingClause"
     val selectionArgs = arrayOf(minDurationMs.coerceAtLeast(0L).toString())
     val sortOrder = "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
 
@@ -92,9 +95,6 @@ class MediaStoreScanner(private val context: Context) {
 
         while (cursor.moveToNext()) {
           val id = cursor.getLong(idCol)
-          val duration = cursor.getLong(durationCol)
-          if (duration < minDurationMs) continue
-
           val dataPath = if (dataCol >= 0) cursor.getString(dataCol) ?: "" else ""
           val relPath = if (relPathCol >= 0) cursor.getString(relPathCol) ?: "" else ""
           val folderPath = when {
@@ -109,6 +109,20 @@ class MediaStoreScanner(private val context: Context) {
             continue
           }
 
+          val mimeType = cursor.getString(mimeCol) ?: "audio/*"
+          val contentUri = ContentUris.withAppendedId(collection, id).toString()
+          var duration = if (cursor.isNull(durationCol)) 0L else cursor.getLong(durationCol)
+          if (duration <= 0L) {
+            // MediaStore leaves duration=NULL both for pre-allocated downloads (all zeros)
+            // and for some valid Hi-Res FLAC files. Quickly skip zero-filled files and
+            // probe real duration only for files with a valid audio header.
+            val probed = probeDurationIfReady(contentUri, mimeType, dataPath)
+            if (probed == null || probed < minDurationMs) continue
+            duration = probed
+          } else if (duration < minDurationMs) {
+            continue
+          }
+
           val folderName = folderPath.substringAfterLast('/').ifBlank { "Storage" }
           val rawTitle = cursor.getString(titleCol)?.trim().orEmpty()
           val fallbackName = dataPath.substringAfterLast('/').substringBeforeLast('.')
@@ -116,8 +130,6 @@ class MediaStoreScanner(private val context: Context) {
           val artist = cleanMetadata(cursor.getString(artistCol), "Unknown Artist")
           val album = cleanMetadata(cursor.getString(albumCol), "Unknown Album")
           val albumId = cursor.getLong(albumIdCol)
-          val contentUri = ContentUris.withAppendedId(collection, id).toString()
-          val mimeType = cursor.getString(mimeCol) ?: "audio/*"
           val size = cursor.getLong(sizeCol)
           val dateAdded = cursor.getLong(dateAddedCol) * 1000L
           val dateModified = cursor.getLong(dateModCol) * 1000L
@@ -316,6 +328,38 @@ class MediaStoreScanner(private val context: Context) {
       try { context.contentResolver.unregisterContentObserver(it) } catch (_: Throwable) {}
     }
     observer = null
+  }
+
+  private fun probeDurationIfReady(contentUri: String, mimeType: String, path: String): Long? {
+    val uri = try { Uri.parse(contentUri) } catch (_: Throwable) { return null }
+    val header = ByteArray(16)
+    val bytesRead = try {
+      context.contentResolver.openInputStream(uri)?.use { stream ->
+        stream.read(header)
+      } ?: return null
+    } catch (_: Throwable) {
+      return null
+    }
+    if (bytesRead < 4) return null
+    // Pre-allocated torrent/downloader files start with all zero bytes — skip in <1ms
+    if (header.take(bytesRead).all { it == 0.toByte() }) return null
+    val isFlac = mimeType.contains("flac", true) || path.endsWith(".flac", true)
+    if (isFlac) {
+      val hasFlacMagic = header[0] == 'f'.code.toByte() && header[1] == 'L'.code.toByte() &&
+        header[2] == 'a'.code.toByte() && header[3] == 'C'.code.toByte()
+      val hasId3Header = header[0] == 'I'.code.toByte() && header[1] == 'D'.code.toByte() &&
+        header[2] == '3'.code.toByte()
+      if (!hasFlacMagic && !hasId3Header) return null
+    }
+    val retriever = MediaMetadataRetriever()
+    return try {
+      retriever.setDataSource(context, uri)
+      retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+    } catch (_: Throwable) {
+      null
+    } finally {
+      try { retriever.release() } catch (_: Throwable) {}
+    }
   }
 
   private fun cleanMetadata(raw: String?, fallback: String): String {

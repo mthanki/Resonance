@@ -114,7 +114,8 @@ class ResonanceAudioModule : Module() {
       "onTrackTransition",
       "onLibraryChanged",
       "onOutputDeviceChanged",
-      "onSleepTimerTick"
+      "onSleepTimerTick",
+      "onPlaybackError"
     )
 
     OnCreate {
@@ -145,6 +146,17 @@ class ResonanceAudioModule : Module() {
             sendEvent("onSleepTimerTick", mapOf("remainingSeconds" to remainingSeconds))
           } catch (t: Throwable) {
             ResonanceLogger.w("Module", "sendEvent(onSleepTimerTick) failed", t)
+          }
+        }
+
+        override fun onPlaybackError(trackId: String?, errorCode: String, message: String) {
+          try {
+            sendEvent(
+              "onPlaybackError",
+              mapOf("trackId" to trackId, "errorCode" to errorCode, "message" to message)
+            )
+          } catch (t: Throwable) {
+            ResonanceLogger.w("Module", "sendEvent(onPlaybackError) failed", t)
           }
         }
       }

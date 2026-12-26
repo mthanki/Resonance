@@ -4,7 +4,7 @@ import { Stack, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { Image, StyleSheet, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { PaperProvider } from 'react-native-paper';
+import { PaperProvider, Snackbar } from 'react-native-paper';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withSequence, withTiming } from 'react-native-reanimated';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ResonanceAudio } from '../../modules/resonance-audio';
@@ -32,6 +32,26 @@ function MorphingPlayerHost() {
   const miniBottomInset = showTabBar ? 0 : Math.max(insets.bottom, 14);
 
   return <ExpandablePlayer dockBottom={dockBottom} miniBottomInset={miniBottomInset} />;
+}
+
+function PlaybackErrorSnackbar() {
+  const insets = useSafeAreaInsets();
+  const playbackError = usePlayerStore((s) => s.playbackError);
+  const clearPlaybackError = usePlayerStore((s) => s.clearPlaybackError);
+  return (
+    <Snackbar
+      visible={!!playbackError}
+      onDismiss={clearPlaybackError}
+      duration={4500}
+      action={{ label: 'OK', onPress: clearPlaybackError, textColor: Colors.primaryBright }}
+      style={{
+        backgroundColor: '#1E1E1E',
+        marginBottom: TAB_BAR_HEIGHT + Math.max(insets.bottom, 12) + 72,
+        borderRadius: 12,
+      }}>
+      {playbackError ?? ''}
+    </Snackbar>
+  );
 }
 
 function StartupRevealOverlay({ visible, onDone }: { visible: boolean; onDone: () => void }) {
@@ -126,6 +146,9 @@ export default function RootLayout() {
       ResonanceAudio.addListener('onSleepTimerTick', (evt) => {
         usePlayerStore.getState().setSleepTimerSeconds(evt.remainingSeconds);
       }),
+      ResonanceAudio.addListener('onPlaybackError', (evt) => {
+        usePlayerStore.getState().handlePlaybackError(evt.message);
+      }),
     ];
 
     return () => {
@@ -163,6 +186,7 @@ export default function RootLayout() {
               <Stack.Screen name="tag-cleaner" options={{ animation: 'slide_from_right' }} />
             </Stack>
             <MorphingPlayerHost />
+            <PlaybackErrorSnackbar />
             <StartupRevealOverlay visible={showSplashAnim} onDone={() => setShowSplashAnim(false)} />
           </View>
         </PaperProvider>
