@@ -244,28 +244,57 @@ export default function SoundFxScreen() {
           />
         </View>
         <Surface style={styles.eqCard} elevation={1}>
-          {BAND_10_LABELS.map((label, idx) => (
-            <View key={label} style={styles.eqBandRow}>
-              <Text variant="labelSmall" style={styles.eqFreq}>
-                {label} Hz
-              </Text>
-              <Slider
-                style={styles.eqSlider}
-                minimumValue={-12}
-                maximumValue={12}
-                step={0.5}
-                value={cfg.customBands10[idx] ?? 0}
-                minimumTrackTintColor={Colors.primary}
-                maximumTrackTintColor={Colors.surfaceHighest}
-                thumbTintColor={Colors.primaryBright}
-                onValueChange={(v) => setCustomBand(idx, v)}
-              />
-              <Text variant="labelSmall" style={styles.eqVal}>
-                {cfg.customBands10[idx] > 0 ? '+' : ''}
-                {(cfg.customBands10[idx] ?? 0).toFixed(1)}
-              </Text>
-            </View>
-          ))}
+          {BAND_10_LABELS.map((label, idx) => {
+            const val = cfg.customBands10[idx] ?? 0;
+            return (
+              <View key={label} style={styles.eqBandRow}>
+                <Text variant="labelSmall" style={styles.eqFreq}>
+                  {label} Hz
+                </Text>
+                <IconButton
+                  icon="minus"
+                  size={15}
+                  disabled={val <= -12}
+                  iconColor={Colors.text}
+                  containerColor={Colors.surfaceHigh}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                  style={styles.eqStepBtn}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setCustomBand(idx, val - 0.5);
+                  }}
+                />
+                <Slider
+                  style={styles.eqSlider}
+                  minimumValue={-12}
+                  maximumValue={12}
+                  step={0.5}
+                  value={val}
+                  minimumTrackTintColor={Colors.primary}
+                  maximumTrackTintColor={Colors.surfaceHighest}
+                  thumbTintColor={Colors.primaryBright}
+                  onValueChange={(v) => setCustomBand(idx, v)}
+                />
+                <IconButton
+                  icon="plus"
+                  size={15}
+                  disabled={val >= 12}
+                  iconColor={Colors.text}
+                  containerColor={Colors.surfaceHigh}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                  style={styles.eqStepBtn}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setCustomBand(idx, val + 0.5);
+                  }}
+                />
+                <Text variant="labelSmall" style={styles.eqVal}>
+                  {val > 0 ? '+' : ''}
+                  {val.toFixed(1)}
+                </Text>
+              </View>
+            );
+          })}
         </Surface>
       </ScrollView>
     </View>
@@ -412,19 +441,26 @@ const styles = StyleSheet.create({
   eqBandRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginVertical: 1,
+    gap: 2,
+    marginVertical: 2,
   },
   eqFreq: {
     color: Colors.textMuted,
-    width: 50,
+    width: 44,
     fontVariant: ['tabular-nums'],
+  },
+  eqStepBtn: {
+    margin: 0,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
   },
   eqSlider: {
     flex: 1,
   },
   eqVal: {
     color: Colors.primaryBright,
-    width: 40,
+    width: 38,
     textAlign: 'right',
     fontVariant: ['tabular-nums'],
   },

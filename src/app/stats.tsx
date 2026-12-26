@@ -21,6 +21,22 @@ export default function StatsScreen() {
   const stats = useMemo(() => {
     const totalPlays = tracks.reduce((s, t) => s + t.playCount, 0);
     const totalListenMs = tracks.reduce((s, t) => s + t.totalListenMs, 0);
+    const totalHours = totalListenMs / 3_600_000;
+    let earliestTs: number | null = null;
+    for (const t of tracks) {
+      const refTs =
+        t.firstPlayedAt && t.firstPlayedAt > 0
+          ? t.firstPlayedAt
+          : t.lastPlayedAt && t.lastPlayedAt > 0
+            ? t.lastPlayedAt
+            : null;
+      if (refTs !== null && (earliestTs === null || refTs < earliestTs)) {
+        earliestTs = refTs;
+      }
+    }
+    const spanDays =
+      earliestTs !== null ? Math.max(1, (Date.now() - earliestTs) / 86_400_000) : 0;
+    const hoursPerDay = spanDays > 0 ? totalHours / spanDays : 0;
     const favorites = tracks.filter((t) => t.isFavorite).length;
     const playedTracks = tracks.filter((t) => t.playCount > 0).length;
     const libraryPct = tracks.length > 0 ? Math.round((playedTracks / tracks.length) * 100) : 0;
@@ -59,7 +75,19 @@ export default function StatsScreen() {
     }
     const formats = Array.from(formatCounts.entries()).sort((a, b) => b[1] - a[1]);
 
-    return { totalPlays, totalListenMs, favorites, playedTracks, libraryPct, topTracks, topArtists, formats };
+    return {
+      totalPlays,
+      totalListenMs,
+      totalHours,
+      hoursPerDay,
+      spanDays,
+      favorites,
+      playedTracks,
+      libraryPct,
+      topTracks,
+      topArtists,
+      formats,
+    };
   }, [tracks, artistImageMap]);
 
   return (
@@ -86,6 +114,26 @@ export default function StatsScreen() {
             </Text>
             <Text variant="labelSmall" style={styles.statLabel}>
               Time Listened
+            </Text>
+          </View>
+          <View style={styles.statTile}>
+            <MaterialCommunityIcons name="timer-outline" size={24} color="#38BDF8" />
+            <Text variant="headlineSmall" style={styles.statVal}>
+              {stats.totalHours >= 100 ? stats.totalHours.toFixed(0) : stats.totalHours.toFixed(1)} h
+            </Text>
+            <Text variant="labelSmall" style={styles.statLabel}>
+              Hours Listened
+            </Text>
+          </View>
+          <View style={styles.statTile}>
+            <MaterialCommunityIcons name="chart-timeline-variant" size={24} color="#A78BFA" />
+            <Text variant="headlineSmall" style={styles.statVal}>
+              {stats.hoursPerDay.toFixed(2)} h
+            </Text>
+            <Text variant="labelSmall" style={styles.statLabel}>
+              {stats.spanDays > 0
+                ? `Hours / Day (${Math.max(1, Math.round(stats.spanDays))}d)`
+                : 'Hours / Day'}
             </Text>
           </View>
           <View style={styles.statTile}>

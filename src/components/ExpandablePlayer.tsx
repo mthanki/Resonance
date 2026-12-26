@@ -9,7 +9,7 @@ import Slider from '@react-native-community/slider';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { BackHandler, Dimensions, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { BackHandler, Dimensions, Pressable, StyleSheet, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { Chip, IconButton, ProgressBar, Surface, Text, TouchableRipple } from 'react-native-paper';
 import Animated, {
@@ -17,6 +17,7 @@ import Animated, {
   Extrapolation,
   interpolate,
   runOnJS,
+  useAnimatedScrollHandler,
   useAnimatedStyle,
   useSharedValue,
   withSpring,
@@ -180,10 +181,19 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
   const [isQueueDragging, setIsQueueDragging] = useState(false);
   const queueSheetY = useSharedValue(QUEUE_SHEET_HEIGHT);
   const queueDragStartY = useSharedValue(QUEUE_SHEET_HEIGHT);
+  const queueScrollY = useSharedValue(0);
+  const queuePullActive = useSharedValue(false);
+  const queueScrollAnchorY = useSharedValue(0);
   const activeDragIndex = useSharedValue(-1);
   const activeDragTarget = useSharedValue(-1);
   const activeDragY = useSharedValue(0);
   const dragCommitPendingRef = useRef(false);
+
+  const handleQueueScroll = useAnimatedScrollHandler({
+    onScroll: (e) => {
+      queueScrollY.set(e.contentOffset.y);
+    },
+  });
 
   // Reset drag shared values in the same commit as the reordered queue array (zero flicker)
   useLayoutEffect(() => {
@@ -309,6 +319,56 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
       queueSheetY.value = withSpring(shouldOpen ? 0 : QUEUE_SHEET_HEIGHT, SPRING_CONFIG);
       runOnJS(setShowQueueJs)(shouldOpen);
     });
+
+  const queueScrollGesture = Gesture.Native();
+  const queueListPanGesture = Gesture.Pan()
+    .enabled(showQueue && !isQueueDragging)
+    .activeOffsetY([-9999, 6])
+    .failOffsetY([-10, 9999])
+    .failOffsetX([-24, 24])
+    .onStart(() => {
+      queuePullActive.set(false);
+      queueScrollAnchorY.set(0);
+    })
+    .onUpdate((e) => {
+      if (e.translationY <= 0) {
+        if (queuePullActive.value) {
+          queueSheetY.set(0);
+        }
+        return;
+      }
+      if (!queuePullActive.value) {
+        if (queueScrollY.value <= 1) {
+          queuePullActive.set(true);
+          queueScrollAnchorY.set(e.translationY);
+        } else {
+          return;
+        }
+      }
+      const delta = Math.max(0, e.translationY - queueScrollAnchorY.value);
+      queueSheetY.set(Math.min(QUEUE_SHEET_HEIGHT, delta));
+    })
+    .onEnd((e) => {
+      if (!queuePullActive.value) return;
+      queuePullActive.set(false);
+      const shouldClose =
+        e.velocityY > 450 || queueSheetY.value > QUEUE_SHEET_HEIGHT * 0.25;
+      queueSheetY.set(withSpring(shouldClose ? QUEUE_SHEET_HEIGHT : 0, SPRING_CONFIG));
+      if (shouldClose) {
+        runOnJS(setShowQueueJs)(false);
+      }
+    })
+    .onFinalize(() => {
+      if (queuePullActive.value) {
+        queuePullActive.set(false);
+        const shouldClose = queueSheetY.value > QUEUE_SHEET_HEIGHT * 0.25;
+        queueSheetY.set(withSpring(shouldClose ? QUEUE_SHEET_HEIGHT : 0, SPRING_CONFIG));
+        if (shouldClose) {
+          runOnJS(setShowQueueJs)(false);
+        }
+      }
+    });
+  const queueListGesture = Gesture.Simultaneous(queueScrollGesture, queueListPanGesture);
 
   const queueSheetAnimStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: queueSheetY.value }],
@@ -784,28 +844,34 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
               <Text variant="labelSmall" style={styles.queueHint}>
                 Drag handle to reorder • Swipe left to remove
               </Text>
-              <ScrollView
-                scrollEnabled={!isQueueDragging}
-                style={styles.queueList}
-                contentContainerStyle={styles.queueContent}>
-                {queue.map((item, idx) => (
-                  <QueueItemRow
-                    key={`${item.id}_${idx}`}
-                    item={item}
-                    index={idx}
-                    totalCount={queue.length}
-                    isCurrent={idx === currentIndex}
-                    accent={palette.accent}
-                    activeDragIndex={activeDragIndex}
-                    activeDragTarget={activeDragTarget}
-                    activeDragY={activeDragY}
-                    onDragStateChange={setIsQueueDragging}
-                    onPress={() => skipToQueueIndex(idx)}
-                    onRemove={removeFromQueue}
-                    onMove={handleQueueMove}
-                  />
-                ))}
-              </ScrollView>
+              <GestureDetector gesture={queueListGesture}>
+                <Animated.ScrollView
+                  scrollEnabled={!isQueueDragging}
+                  bounces={false}
+                  overScrollMode="never"
+                  scrollEventThrottle={16}
+                  onScroll={handleQueueScroll}
+                  style={styles.queueList}
+                  contentContainerStyle={styles.queueContent}>
+                  {queue.map((item, idx) => (
+                    <QueueItemRow
+                      key={`${item.id}_${idx}`}
+                      item={item}
+                      index={idx}
+                      totalCount={queue.length}
+                      isCurrent={idx === currentIndex}
+                      accent={palette.accent}
+                      activeDragIndex={activeDragIndex}
+                      activeDragTarget={activeDragTarget}
+                      activeDragY={activeDragY}
+                      onDragStateChange={setIsQueueDragging}
+                      onPress={() => skipToQueueIndex(idx)}
+                      onRemove={removeFromQueue}
+                      onMove={handleQueueMove}
+                    />
+                  ))}
+                </Animated.ScrollView>
+              </GestureDetector>
             </Animated.View>
           </View>
         </Animated.View>

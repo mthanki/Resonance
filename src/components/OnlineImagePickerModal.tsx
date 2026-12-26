@@ -38,6 +38,7 @@ export function OnlineImagePickerModal({
   const [savingId, setSavingId] = useState<string | null>(null);
   const [previewItem, setPreviewItem] = useState<ArtistImageCandidate | null>(null);
   const [showUrlInput, setShowUrlInput] = useState(false);
+  const [showGoogleHint, setShowGoogleHint] = useState(false);
   const [pastedUrl, setPastedUrl] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -67,6 +68,7 @@ export function OnlineImagePickerModal({
     if (!visible) return;
     setQuery(initialQuery);
     setShowUrlInput(false);
+    setShowGoogleHint(false);
     setPastedUrl('');
     setErrorMsg(null);
     void runSearch(initialQuery, true, 0);
@@ -87,6 +89,8 @@ export function OnlineImagePickerModal({
   };
 
   const handleOpenGoogleImages = async (freeOnly: boolean) => {
+    setShowGoogleHint(true);
+    setShowUrlInput(true);
     const q = encodeURIComponent(query.trim() || initialQuery.trim());
     const url = freeOnly
       ? `https://www.google.com/search?tbm=isch&safe=off&tbs=il:cl&q=${q}`
@@ -175,6 +179,13 @@ export function OnlineImagePickerModal({
               Paste URL
             </Chip>
           </ScrollView>
+          {showGoogleHint && (
+            <View style={styles.googleHintBox}>
+              <Text variant="labelSmall" style={styles.googleHintText}>
+                How to use Google Images: tap an image → long-press → Copy image link, return here, paste it into the URL box below, and tap Use.
+              </Text>
+            </View>
+          )}
           {showUrlInput && (
             <View style={styles.urlRow}>
               <TextInput
@@ -343,6 +354,19 @@ const styles = StyleSheet.create({
   chipText: {
     color: '#EEEEEE',
     fontSize: 12,
+  },
+  googleHintBox: {
+    backgroundColor: '#111927',
+    borderColor: '#253654',
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginTop: 8,
+  },
+  googleHintText: {
+    color: '#CBD5E1',
+    lineHeight: 16,
   },
   urlRow: {
     flexDirection: 'row',
