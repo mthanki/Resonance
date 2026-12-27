@@ -176,8 +176,10 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
   const showAudioMetadata = useSettingsStore((s) => s.settings.showAudioMetadata);
 
   const [seeking, setSeeking] = useState(false);
+  const [sliderAnchor, setSliderAnchor] = useState(0);
   const [seekPreview, setSeekPreview] = useState(0);
   const [showQueue, setShowQueue] = useState(false);
+  const [queueDisplayLimit, setQueueDisplayLimit] = useState(80);
   const [isQueueDragging, setIsQueueDragging] = useState(false);
   const queueSheetY = useSharedValue(QUEUE_SHEET_HEIGHT);
   const queueDragStartY = useSharedValue(QUEUE_SHEET_HEIGHT);
@@ -297,6 +299,9 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
 
   useEffect(() => {
     queueSheetY.value = withSpring(showQueue ? 0 : QUEUE_SHEET_HEIGHT, SPRING_CONFIG);
+    if (!showQueue) {
+      setQueueDisplayLimit(80);
+    }
   }, [showQueue, queueSheetY]);
 
   const queueSheetPanGesture = Gesture.Pan()
@@ -504,6 +509,12 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
   const sliderVal = seeking ? seekPreview : positionMs;
   const maxDur = Math.max(1, durationMs || track.durationMs);
   const miniProgress = maxDur > 0 ? Math.min(1, Math.max(0, positionMs / maxDur)) : 0;
+  const visibleQueueCount = !expanded
+    ? 0
+    : !showQueue
+      ? Math.min(queue.length, 10)
+      : Math.min(queue.length, Math.max(queueDisplayLimit, currentIndex + 40));
+  const remainingQueueCount = Math.max(0, queue.length - visibleQueueCount);
 
   return (
     <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
@@ -662,18 +673,21 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
                   <Slider
                     minimumValue={0}
                     maximumValue={maxDur}
-                    value={Math.min(sliderVal, maxDur)}
+                    value={Math.min(seeking ? sliderAnchor : positionMs, maxDur)}
                     minimumTrackTintColor="#FFFFFF"
                     maximumTrackTintColor="rgba(255,255,255,0.26)"
                     thumbTintColor="#FFFFFF"
                     onSlidingStart={(val) => {
-                      setSeeking(true);
+                      setSliderAnchor(val);
                       setSeekPreview(val);
+                      setSeeking(true);
                     }}
                     onValueChange={(val) => setSeekPreview(val)}
                     onSlidingComplete={(val) => {
+                      const targetMs = Math.round(val);
+                      setSeekPreview(targetMs);
+                      seekTo(targetMs);
                       setSeeking(false);
-                      seekTo(val);
                     }}
                   />
                   <View style={styles.timeRow}>
@@ -853,7 +867,7 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
                   onScroll={handleQueueScroll}
                   style={styles.queueList}
                   contentContainerStyle={styles.queueContent}>
-                  {queue.map((item, idx) => (
+                  {queue.slice(0, visibleQueueCount).map((item, idx) => (
                     <QueueItemRow
                       key={`${item.id}_${idx}`}
                       item={item}
@@ -870,6 +884,15 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
                       onMove={handleQueueMove}
                     />
                   ))}
+                  {showQueue && remainingQueueCount > 0 && (
+                    <TouchableRipple
+                      onPress={() => setQueueDisplayLimit((lim) => Math.max(lim, currentIndex + 40) + 80)}
+                      style={styles.queueLoadMore}>
+                      <Text variant="labelMedium" style={styles.queueLoadMoreText}>
+                        Show {Math.min(80, remainingQueueCount)} more ({remainingQueueCount} remaining)
+                      </Text>
+                    </TouchableRipple>
+                  )}
                 </Animated.ScrollView>
               </GestureDetector>
             </Animated.View>
@@ -1219,6 +1242,18 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingTop: 8,
     paddingBottom: 24,
+  },
+  queueLoadMore: {
+    marginTop: 8,
+    marginBottom: 4,
+    paddingVertical: 12,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    alignItems: 'center',
+  },
+  queueLoadMoreText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
   },
   queueHint: {
     color: Colors.textSubtle,

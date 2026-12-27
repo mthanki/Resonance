@@ -31,10 +31,22 @@ let sessionLastTickMs = 0;
 let sessionRecordedPlay = false;
 let pendingSeekTargetMs: number | null = null;
 let pendingSeekUntilMs = 0;
+let pendingTrackId: string | null = null;
+let pendingTrackUntilMs = 0;
 
 function clearPendingSeek() {
   pendingSeekTargetMs = null;
   pendingSeekUntilMs = 0;
+}
+
+function setPendingTrack(trackId: string) {
+  pendingTrackId = trackId;
+  pendingTrackUntilMs = Date.now() + 3000;
+}
+
+function clearPendingTrack() {
+  pendingTrackId = null;
+  pendingTrackUntilMs = 0;
 }
 
 function resetSession(trackId: string | null, durationMs: number) {
@@ -123,6 +135,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const target = tracks[safeIdx];
     finalizeOutgoingSession(true);
     clearPendingSeek();
+    setPendingTrack(target.id);
     resetSession(target.id, target.durationMs);
 
     set({
@@ -133,12 +146,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       positionMs: 0,
       isPlaying: true,
     });
-    // Defer heavy native serialization so tap feedback & UI update are instant
-    setTimeout(() => {
-      if (get().currentTrackId === target.id && get().queue === tracks) {
-        ResonanceAudio.setQueueAndPlay(tracks.map(toPayload), safeIdx, 0);
-      }
-    }, 0);
+    // Let tap animation & mini-player update paint before sending the queue to ExoPlayer
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        if (get().currentTrackId === target.id && get().queue === tracks) {
+          ResonanceAudio.setQueueAndPlay(tracks.map(toPayload), safeIdx, 0);
+        }
+      }, 0);
+    });
   },
 
   playShuffled: (tracks) => {
@@ -190,9 +205,17 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     } else if (index === state.currentIndex) {
       nextIdx = Math.min(index, nextQ.length - 1);
       const target = nextQ[nextIdx];
+      clearPendingSeek();
+      setPendingTrack(target.id);
       resetSession(target.id, target.durationMs);
       set({ queue: nextQ, currentIndex: nextIdx, currentTrackId: target.id, durationMs: target.durationMs, positionMs: 0 });
-      setTimeout(() => ResonanceAudio.setQueueAndPlay(nextQ.map(toPayload), nextIdx, 0), 0);
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          if (get().currentTrackId === target.id) {
+            ResonanceAudio.setQueueAndPlay(nextQ.map(toPayload), nextIdx, 0);
+          }
+        }, 0);
+      });
       return;
     }
     set({ queue: nextQ, currentIndex: nextIdx });
@@ -245,9 +268,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   seekTo: (positionMs) => {
-    const clamped = Math.max(0, Math.min(get().durationMs || positionMs, positionMs));
+    const dur = get().durationMs;
+    const clamped = Math.round(Math.max(0, Math.min(dur > 0 ? dur : positionMs, positionMs)));
     pendingSeekTargetMs = clamped;
-    pendingSeekUntilMs = Date.now() + 900;
+    pendingSeekUntilMs = Date.now() + 2800;
     set({ positionMs: clamped });
     ResonanceAudio.seekTo(clamped);
   },
@@ -255,6 +279,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   skipToNext: () => {
     finalizeOutgoingSession(true);
     clearPendingSeek();
+    clearPendingTrack();
     ResonanceAudio.skipToNext();
   },
 
@@ -264,6 +289,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     } else {
       finalizeOutgoingSession(true);
       clearPendingSeek();
+      clearPendingTrack();
       ResonanceAudio.skipToPrevious();
     }
   },
@@ -273,6 +299,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     if (index < 0 || index >= q.length) return;
     finalizeOutgoingSession(true);
     clearPendingSeek();
+    setPendingTrack(q[index].id);
     resetSession(q[index].id, q[index].durationMs);
     set({ currentIndex: index, currentTrackId: q[index].id, positionMs: 0, durationMs: q[index].durationMs });
     ResonanceAudio.skipToIndex(index);
@@ -300,6 +327,17 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   handleNativeSnapshot: (snapshot) => {
     const now = Date.now();
+    // Ignore stale snapshots emitted by the previous track while a new track switch is in flight
+    if (pendingTrackId !== null) {
+      if (snapshot.currentTrackId === pendingTrackId) {
+        clearPendingTrack();
+      } else if (now < pendingTrackUntilMs) {
+        return;
+      } else {
+        clearPendingTrack();
+      }
+    }
+
     const prevPlaying = get().isPlaying;
     const activeId = snapshot.currentTrackId ?? get().currentTrackId;
 
@@ -333,7 +371,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
     let nextPositionMs = snapshot.positionMs;
     if (pendingSeekTargetMs !== null && now < pendingSeekUntilMs) {
-      if (Math.abs(snapshot.positionMs - pendingSeekTargetMs) <= 1500) {
+      if (!snapshot.isBuffering && Math.abs(snapshot.positionMs - pendingSeekTargetMs) <= 1500) {
         clearPendingSeek();
       } else {
         nextPositionMs = pendingSeekTargetMs;
@@ -357,6 +395,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   handleTrackTransition: (trackId, index, reason) => {
+    if (pendingTrackId !== null) {
+      if (trackId === pendingTrackId) {
+        clearPendingTrack();
+      } else if (Date.now() < pendingTrackUntilMs) {
+        return;
+      } else {
+        clearPendingTrack();
+      }
+    }
     clearPendingSeek();
     // reason 2 = MEDIA_ITEM_TRANSITION_REASON_SEEK (manual skip)
     if (trackId !== sessionTrackId) {
