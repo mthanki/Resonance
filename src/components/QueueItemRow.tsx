@@ -31,6 +31,7 @@ interface QueueItemRowProps {
   activeDragY: SharedValue<number>;
   onDragStateChange: (dragging: boolean) => void;
   onPress: () => void;
+  onLongPress?: () => void;
   onRemove: (index: number) => void;
   onMove: (fromIndex: number, toIndex: number) => void;
 }
@@ -46,10 +47,12 @@ export function QueueItemRow({
   activeDragY,
   onDragStateChange,
   onPress,
+  onLongPress,
   onRemove,
   onMove,
 }: QueueItemRowProps) {
   const translateX = useSharedValue(0);
+  const pressScale = useSharedValue(1);
 
   // Reset horizontal swipe offset if this slot receives a different item after remove/reorder
   useLayoutEffect(() => {
@@ -204,9 +207,9 @@ export function QueueItemRow({
     };
   });
 
-  // Inner horizontal swipe-left delete translation
+  // Inner horizontal swipe-left delete translation + subtle press-in scale
   const swipeRowStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: translateX.value }],
+    transform: [{ translateX: translateX.value }, { scale: pressScale.value }],
   }));
 
   const deleteBgStyle = useAnimatedStyle(() => ({
@@ -228,6 +231,18 @@ export function QueueItemRow({
           <Animated.View style={[styles.rowWrap, swipeRowStyle]}>
             <TouchableRipple
               onPress={onPress}
+              onPressIn={() => pressScale.set(withTiming(0.965, { duration: 75 }))}
+              onPressOut={() => pressScale.set(withTiming(1, { duration: 120 }))}
+              onLongPress={
+                onLongPress
+                  ? () => {
+                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                      onLongPress();
+                    }
+                  : undefined
+              }
+              delayLongPress={260}
+              rippleColor="rgba(255, 255, 255, 0.14)"
               style={[
                 styles.queueRow,
                 isCurrent && {

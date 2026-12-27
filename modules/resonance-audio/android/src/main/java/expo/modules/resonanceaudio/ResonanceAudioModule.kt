@@ -19,9 +19,11 @@ import androidx.core.content.ContextCompat
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import java.util.concurrent.atomic.AtomicLong
 
 class ResonanceAudioModule : Module() {
   private val mainHandler = Handler(Looper.getMainLooper())
+  private val queueRequestSeq = AtomicLong(0L)
   private var scanner: MediaStoreScanner? = null
   private var deviceReceiver: BroadcastReceiver? = null
   private var pendingDeletePromise: Promise? = null
@@ -121,6 +123,12 @@ class ResonanceAudioModule : Module() {
     OnCreate {
       ResonanceLogger.init(ctx)
       ResonanceLogger.i("Module", "ResonanceAudioModule.OnCreate()")
+      // One-time background shrink of legacy oversized cached album art
+      Thread {
+        try {
+          ensureScanner().optimizeExistingArtworkCache()
+        } catch (_: Throwable) {}
+      }.start()
       ResonancePlaybackService.eventListener = object : PlaybackEventListener {
         override fun onPlaybackStateChanged(snapshot: Map<String, Any?>) {
           try {
@@ -361,11 +369,21 @@ class ResonanceAudioModule : Module() {
       }
     }
 
-    Function("setQueueAndPlay") { tracks: List<Map<String, Any?>>, startIndex: Int, startPositionMs: Double ->
+    AsyncFunction("setQueueAndPlay") { tracks: List<Map<String, Any?>>, startIndex: Int, startPositionMs: Double ->
+      val seq = queueRequestSeq.incrementAndGet()
       val parsed = parseQueueTracks(tracks)
-      ensureService { svc ->
-        mainHandler.post {
-          svc.setQueueAndPlay(parsed, startIndex, startPositionMs.toLong())
+      val items = parsed.map { ResonancePlaybackService.buildMediaItem(it) }
+      val safeIndex = startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+      val first = parsed.getOrNull(safeIndex)
+      val firstTitle = first?.title ?: "Resonance"
+      val firstArtist = first?.artist ?: "Unknown Artist"
+      mainHandler.post {
+        if (queueRequestSeq.get() != seq) return@post
+        ensureService { svc ->
+          mainHandler.post {
+            if (queueRequestSeq.get() != seq) return@post
+            svc.setPreparedQueueAndPlay(items, safeIndex, startPositionMs.toLong(), firstTitle, firstArtist)
+          }
         }
       }
     }

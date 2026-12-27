@@ -451,6 +451,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       recentlyPlayed: s.recentlyPlayed.filter((t) => !idSet.has(t.id)),
       mostPlayed: s.mostPlayed.filter((t) => !idSet.has(t.id)),
     }));
+    void import('./usePlayerStore').then(({ usePlayerStore }) => {
+      usePlayerStore.getState().removeTrackIdsFromQueue(ids);
+    });
     await get().refreshPlaylists();
     return true;
   },

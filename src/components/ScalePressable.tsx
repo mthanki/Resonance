@@ -28,11 +28,11 @@ export function ScalePressable({
     <AnimatedPressable
       {...rest}
       onPressIn={(e) => {
-        scale.set(withTiming(activeScale, { duration: 90 }));
+        scale.set(withTiming(activeScale, { duration: 75 }));
         onPressIn?.(e);
       }}
       onPressOut={(e) => {
-        scale.set(withTiming(1, { duration: 130 }));
+        scale.set(withTiming(1, { duration: 110 }));
         onPressOut?.(e);
       }}
       style={[animatedStyle, style]}>

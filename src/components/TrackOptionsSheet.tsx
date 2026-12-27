@@ -17,6 +17,7 @@ interface Props {
   onDismiss: () => void;
   onAddToPlaylist: (track: Track) => void;
   onRemoveFromPlaylist?: (track: Track) => void;
+  removeLabel?: string;
 }
 
 function DetailRow({ label, value }: { label: string; value: string }) {
@@ -32,7 +33,13 @@ function DetailRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-export function TrackOptionsSheet({ track, onDismiss, onAddToPlaylist, onRemoveFromPlaylist }: Props) {
+export function TrackOptionsSheet({
+  track,
+  onDismiss,
+  onAddToPlaylist,
+  onRemoveFromPlaylist,
+  removeLabel = 'Remove from This Playlist',
+}: Props) {
   const router = useRouter();
   const playNext = usePlayerStore((s) => s.playNext);
   const addToQueueEnd = usePlayerStore((s) => s.addToQueueEnd);
@@ -79,9 +86,25 @@ export function TrackOptionsSheet({ track, onDismiss, onAddToPlaylist, onRemoveF
                   <Text variant="titleMedium" numberOfLines={1} style={styles.title}>
                     {track.title}
                   </Text>
-                  <Text variant="bodySmall" numberOfLines={1} style={styles.sub}>
-                    {track.artist} • {track.album}
-                  </Text>
+                  <Pressable
+                    hitSlop={4}
+                    onPress={() => {
+                      const artist = track.artist;
+                      onDismiss();
+                      usePlayerStore.getState().setNowPlayingOpen(false);
+                      router.push({
+                        pathname: '/collection',
+                        params: {
+                          type: 'artist',
+                          key: artist.toLowerCase(),
+                          title: artist,
+                        },
+                      });
+                    }}>
+                    <Text variant="bodySmall" numberOfLines={1} style={styles.sub}>
+                      {track.artist} • {track.album}
+                    </Text>
+                  </Pressable>
                   <Text variant="labelSmall" style={styles.stats}>
                     {formatDuration(track.durationMs)} • Played {track.playCount}×
                   </Text>
@@ -206,6 +229,7 @@ export function TrackOptionsSheet({ track, onDismiss, onAddToPlaylist, onRemoveF
                 onPress={() => {
                   const artist = track.artist;
                   onDismiss();
+                  usePlayerStore.getState().setNowPlayingOpen(false);
                   router.push({
                     pathname: '/collection',
                     params: {
@@ -225,6 +249,7 @@ export function TrackOptionsSheet({ track, onDismiss, onAddToPlaylist, onRemoveF
                 onPress={() => {
                   const artist = track.artist;
                   onDismiss();
+                  usePlayerStore.getState().setNowPlayingOpen(false);
                   router.push({
                     pathname: '/artist-info' as never,
                     params: { name: artist },
@@ -241,6 +266,7 @@ export function TrackOptionsSheet({ track, onDismiss, onAddToPlaylist, onRemoveF
                   const album = track.album;
                   const artist = track.artist;
                   onDismiss();
+                  usePlayerStore.getState().setNowPlayingOpen(false);
                   router.push({
                     pathname: '/collection',
                     params: {
@@ -260,6 +286,7 @@ export function TrackOptionsSheet({ track, onDismiss, onAddToPlaylist, onRemoveF
                 onPress={() => {
                   const id = track.id;
                   onDismiss();
+                  usePlayerStore.getState().setNowPlayingOpen(false);
                   router.push({
                     pathname: '/(tabs)/library',
                     params: { focusTrackId: id, _ts: String(Date.now()) },
@@ -271,7 +298,7 @@ export function TrackOptionsSheet({ track, onDismiss, onAddToPlaylist, onRemoveF
                 <>
                   <Divider style={styles.divider} />
                   <List.Item
-                    title="Remove from This Playlist"
+                    title={removeLabel}
                     titleStyle={{ color: Colors.error }}
                     left={(p) => <List.Icon {...p} icon="playlist-remove" color={Colors.error} />}
                     onPress={() => {

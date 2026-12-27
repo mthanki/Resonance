@@ -23,6 +23,7 @@ export default function PlaylistDetailScreen() {
 
   const smartPlaylists = useLibraryStore((s) => s.smartPlaylists);
   const customPlaylists = useLibraryStore((s) => s.customPlaylists);
+  const libraryTracks = useLibraryStore((s) => s.tracks);
   const removeFromPlaylist = useLibraryStore((s) => s.removeFromPlaylist);
 
   const currentTrackId = usePlayerStore((s) => s.currentTrackId);
@@ -49,7 +50,7 @@ export default function PlaylistDetailScreen() {
 
   useEffect(() => {
     void loadTracks();
-  }, [loadTracks]);
+  }, [loadTracks, libraryTracks]);
 
   const title = smartMeta?.title ?? customMeta?.name ?? 'Playlist';
   const subtitle = smartMeta?.subtitle ?? customMeta?.description ?? '';

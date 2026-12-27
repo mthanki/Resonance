@@ -4,6 +4,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.database.ContentObserver
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -15,6 +16,7 @@ import android.util.Size
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 
 class MediaStoreScanner(private val context: Context) {
   companion object {
@@ -254,9 +256,8 @@ class MediaStoreScanner(private val context: Context) {
   }
 
   /**
-   * Lazily extracts FULL-RESOLUTION embedded album art into cacheDir/album_art/<trackId>_hq.jpg
-   * and returns a file:// URI string, or null if no artwork exists.
-   * Prefers raw embeddedPicture bytes so high-res artwork is never downscaled to 512px.
+   * Lazily extracts embedded album art into cacheDir/album_art/, deduplicated by SHA-256 hash
+   * and resized to max 1024px JPEG (q86) so multi-MB album covers aren't duplicated per track.
    */
   fun getOrExtractAlbumArt(contentUriString: String, trackId: String): String? {
     val artDir = File(context.cacheDir, "album_art").apply { mkdirs() }
@@ -267,14 +268,16 @@ class MediaStoreScanner(private val context: Context) {
     if (emptyMarker.exists()) return null
 
     val uri = Uri.parse(contentUriString)
-    // 1. Try full-resolution raw embedded picture bytes first (lossless quality, zero resize!)
+    // 1. Extract embedded picture, hash-dedupe & cap at 1024px JPEG q86
     val retriever = MediaMetadataRetriever()
     try {
       retriever.setDataSource(context, uri)
       val bytes = retriever.embeddedPicture
       if (bytes != null && bytes.isNotEmpty()) {
-        FileOutputStream(target).use { it.write(bytes) }
-        return Uri.fromFile(target).toString()
+        val saved = saveOptimizedArtwork(bytes, artDir)
+        if (saved != null && saved.exists() && saved.length() > 0) {
+          return Uri.fromFile(saved).toString()
+        }
       }
     } catch (_: Throwable) {
       // Fall back to MediaStore thumbnail below
@@ -282,13 +285,11 @@ class MediaStoreScanner(private val context: Context) {
       try { retriever.release() } catch (_: Throwable) {}
     }
 
-    // 2. Fallback: high-res MediaStore thumbnail (1024x1024 at quality 95)
+    // 2. Fallback: high-res MediaStore thumbnail (1024x1024 JPEG q86)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && contentUriString.startsWith("content://media/")) {
       try {
         val bitmap: Bitmap = context.contentResolver.loadThumbnail(uri, Size(1024, 1024), null)
-        FileOutputStream(target).use { out ->
-          bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
-        }
+        writeScaledJpeg(bitmap, target, 1024, 86)
         bitmap.recycle()
         return Uri.fromFile(target).toString()
       } catch (_: Throwable) {
@@ -298,6 +299,122 @@ class MediaStoreScanner(private val context: Context) {
 
     try { emptyMarker.createNewFile() } catch (_: Throwable) {}
     return null
+  }
+
+  /**
+   * One-time in-place compression of legacy oversized (>300KB) cached cover art files.
+   * Preserves all existing SQLite artwork_uri paths while reclaiming hundreds of MB.
+   */
+  fun optimizeExistingArtworkCache() {
+    val artDir = File(context.cacheDir, "album_art")
+    if (!artDir.exists()) return
+    val marker = File(artDir, ".opt_v1")
+    if (marker.exists()) return
+    val files = artDir.listFiles() ?: return
+    var reclaimedBytes = 0L
+    var optimizedCount = 0
+    for (file in files) {
+      if (!file.isFile || !file.name.endsWith("_hq.jpg")) continue
+      if (file.name.startsWith("shared_") || file.length() <= 300_000L) continue
+      val before = file.length()
+      try {
+        val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, optsBounds)
+        if (optsBounds.outWidth <= 0 || optsBounds.outHeight <= 0) continue
+        val sample = computeInSampleSize(optsBounds.outWidth, optsBounds.outHeight, 1024)
+        val bmp = BitmapFactory.decodeFile(
+          file.absolutePath,
+          BitmapFactory.Options().apply { inSampleSize = sample }
+        ) ?: continue
+        val tmp = File(artDir, "${file.name}.tmp")
+        writeScaledJpeg(bmp, tmp, 1024, 86)
+        bmp.recycle()
+        if (tmp.exists() && tmp.length() in 1 until before) {
+          if (tmp.renameTo(file)) {
+            reclaimedBytes += (before - file.length())
+            optimizedCount++
+          } else {
+            tmp.delete()
+          }
+        } else {
+          tmp.delete()
+        }
+      } catch (_: Throwable) {
+        // Leave file intact if unreadable
+      }
+    }
+    try { marker.createNewFile() } catch (_: Throwable) {}
+    if (optimizedCount > 0) {
+      Log.i(TAG, "Optimized $optimizedCount cached artworks, reclaimed ${reclaimedBytes / 1024 / 1024} MB")
+    }
+  }
+
+  private fun saveOptimizedArtwork(bytes: ByteArray, artDir: File): File? {
+    val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+    val hash16 = digest.take(8).joinToString("") { "%02x".format(it) }
+    val shared = File(artDir, "shared_${hash16}_hq.jpg")
+    if (shared.exists() && shared.length() > 0) return shared
+
+    val tmp = File(artDir, "shared_${hash16}_hq.jpg.tmp")
+    return try {
+      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+      if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+        val sample = computeInSampleSize(bounds.outWidth, bounds.outHeight, 1024)
+        val bmp = BitmapFactory.decodeByteArray(
+          bytes,
+          0,
+          bytes.size,
+          BitmapFactory.Options().apply { inSampleSize = sample }
+        )
+        if (bmp != null) {
+          writeScaledJpeg(bmp, tmp, 1024, 86)
+          bmp.recycle()
+          if (tmp.exists() && tmp.length() > 0 && tmp.renameTo(shared)) {
+            return shared
+          }
+          tmp.delete()
+        }
+      }
+      if (bytes.size <= 300_000) {
+        FileOutputStream(shared).use { it.write(bytes) }
+        shared
+      } else {
+        null
+      }
+    } catch (_: Throwable) {
+      tmp.delete()
+      null
+    }
+  }
+
+  private fun computeInSampleSize(width: Int, height: Int, maxDim: Int): Int {
+    var sample = 1
+    var longest = maxOf(width, height)
+    while (longest / 2 >= maxDim) {
+      sample *= 2
+      longest /= 2
+    }
+    return sample
+  }
+
+  private fun writeScaledJpeg(bitmap: Bitmap, dest: File, maxDim: Int, quality: Int) {
+    val w = bitmap.width
+    val h = bitmap.height
+    val longest = maxOf(w, h)
+    val scaled = if (longest > maxDim) {
+      val ratio = maxDim.toFloat() / longest.toFloat()
+      Bitmap.createScaledBitmap(
+        bitmap,
+        (w * ratio).toInt().coerceAtLeast(1),
+        (h * ratio).toInt().coerceAtLeast(1),
+        true
+      )
+    } else bitmap
+    FileOutputStream(dest).use { out ->
+      scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+    }
+    if (scaled !== bitmap) scaled.recycle()
   }
 
   fun startObserver(onChange: () -> Unit) {

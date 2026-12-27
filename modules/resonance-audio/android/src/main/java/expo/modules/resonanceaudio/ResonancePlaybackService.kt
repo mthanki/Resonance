@@ -76,6 +76,21 @@ class ResonancePlaybackService : MediaSessionService() {
 
     @Volatile
     var crossfadeSeconds: Int = 0
+
+    fun buildMediaItem(track: QueueTrackData): MediaItem {
+      val metaBuilder = MediaMetadata.Builder()
+        .setTitle(track.title)
+        .setArtist(track.artist)
+        .setAlbumTitle(track.album)
+      if (!track.artworkUri.isNullOrBlank()) {
+        metaBuilder.setArtworkUri(Uri.parse(track.artworkUri))
+      }
+      return MediaItem.Builder()
+        .setMediaId(track.id)
+        .setUri(Uri.parse(track.contentUri))
+        .setMediaMetadata(metaBuilder.build())
+        .build()
+    }
   }
 
   private var mediaSession: MediaSession? = null
@@ -414,19 +429,23 @@ class ResonancePlaybackService : MediaSessionService() {
     }
   }
 
-  private fun toMediaItem(track: QueueTrackData): MediaItem {
-    val metaBuilder = MediaMetadata.Builder()
-      .setTitle(track.title)
-      .setArtist(track.artist)
-      .setAlbumTitle(track.album)
-    if (!track.artworkUri.isNullOrBlank()) {
-      metaBuilder.setArtworkUri(Uri.parse(track.artworkUri))
-    }
-    return MediaItem.Builder()
-      .setMediaId(track.id)
-      .setUri(Uri.parse(track.contentUri))
-      .setMediaMetadata(metaBuilder.build())
-      .build()
+  private fun toMediaItem(track: QueueTrackData): MediaItem = buildMediaItem(track)
+
+  fun setPreparedQueueAndPlay(
+    items: List<MediaItem>,
+    startIndex: Int,
+    startPositionMs: Long,
+    firstTitle: String,
+    firstArtist: String
+  ) {
+    val exo = player ?: return
+    val safeIndex = startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+    ResonanceLogger.i("Service", "setPreparedQueueAndPlay count=${items.size} startIndex=$safeIndex title='$firstTitle'")
+    promoteToForeground(firstTitle, firstArtist)
+    exo.setMediaItems(items, safeIndex, startPositionMs.coerceAtLeast(0L))
+    exo.prepare()
+    exo.play()
+    emitSnapshot()
   }
 
   fun setQueueAndPlay(tracks: List<QueueTrackData>, startIndex: Int, startPositionMs: Long) {

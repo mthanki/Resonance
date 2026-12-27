@@ -70,6 +70,7 @@ export default function LibraryScreen() {
   const folders = useLibraryStore((s) => s.folders);
   const isScanning = useLibraryStore((s) => s.isScanning);
   const scanAllStorage = useLibraryStore((s) => s.scanAllStorage);
+  const deleteTracksFromDevice = useLibraryStore((s) => s.deleteTracksFromDevice);
 
   const currentTrackId = usePlayerStore((s) => s.currentTrackId);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
@@ -117,6 +118,7 @@ export default function LibraryScreen() {
   const [selectedSongIds, setSelectedSongIds] = useState<Set<string>>(new Set());
   const [selectedAlbumKeys, setSelectedAlbumKeys] = useState<Set<string>>(new Set());
   const [selectedArtistKeys, setSelectedArtistKeys] = useState<Set<string>>(new Set());
+  const [deletingBatch, setDeletingBatch] = useState(false);
 
   const setChromeHiddenState = useCallback(
     (hidden: boolean) => {
@@ -401,19 +403,43 @@ export default function LibraryScreen() {
     }
   };
 
-  const handleAddSelectedToPlaylist = () => {
-    let ids: string[] = [];
+  const getSelectedTracks = useCallback((): Track[] => {
     if (tab === 'songs') {
-      ids = Array.from(selectedSongIds);
-    } else if (tab === 'albums') {
-      ids = tracks
-        .filter((t) => selectedAlbumKeys.has(`${t.album.toLowerCase()}__${t.artist.toLowerCase()}`))
-        .map((t) => t.id);
-    } else if (tab === 'artists') {
-      ids = tracks.filter((t) => selectedArtistKeys.has(t.artist.toLowerCase())).map((t) => t.id);
+      return tracks.filter((t) => selectedSongIds.has(t.id));
     }
+    if (tab === 'albums') {
+      return tracks.filter((t) =>
+        selectedAlbumKeys.has(`${t.album.toLowerCase()}__${t.artist.toLowerCase()}`)
+      );
+    }
+    if (tab === 'artists') {
+      return tracks.filter((t) => selectedArtistKeys.has(t.artist.toLowerCase()));
+    }
+    return [];
+  }, [tab, tracks, selectedSongIds, selectedAlbumKeys, selectedArtistKeys]);
+
+  const handleAddSelectedToPlaylist = () => {
+    const ids = getSelectedTracks().map((t) => t.id);
     if (ids.length === 0) return;
     setBatchPlaylistIds(ids);
+  };
+
+  const handleDeleteSelected = async () => {
+    const selected = getSelectedTracks();
+    if (selected.length === 0 || deletingBatch) return;
+    setDeletingBatch(true);
+    try {
+      const ok = await deleteTracksFromDevice(selected);
+      if (ok) {
+        setToastMsg(`Deleted ${selected.length} ${selected.length === 1 ? 'song' : 'songs'} from device`);
+        setSelectMode(false);
+        setSelectedSongIds(new Set());
+        setSelectedAlbumKeys(new Set());
+        setSelectedArtistKeys(new Set());
+      }
+    } finally {
+      setDeletingBatch(false);
+    }
   };
 
   const renderSongItem = useCallback(
@@ -796,19 +822,27 @@ export default function LibraryScreen() {
                   icon={allSelected ? 'checkbox-blank-outline' : 'checkbox-marked-outline'}
                   textColor={Colors.primaryBright}
                   onPress={handleToggleSelectAll}>
-                  {allSelected ? 'Clear All' : 'Select All'}
+                  {allSelected ? 'Clear' : 'All'}
                 </Button>
                 <Button
                   compact
                   mode="contained"
                   icon="playlist-plus"
-                  disabled={selectedCount === 0}
+                  disabled={selectedCount === 0 || deletingBatch}
                   buttonColor={Colors.primary}
                   textColor={Colors.onPrimary}
                   onPress={handleAddSelectedToPlaylist}
                   style={styles.addBtn}>
                   Add
                 </Button>
+                <IconButton
+                  icon="delete-outline"
+                  size={21}
+                  disabled={selectedCount === 0 || deletingBatch}
+                  iconColor={selectedCount === 0 || deletingBatch ? Colors.textSubtle : Colors.error}
+                  style={styles.deleteBtn}
+                  onPress={() => void handleDeleteSelected()}
+                />
               </View>
             ) : tab === 'songs' ? (
               <View style={styles.actionBtns}>
@@ -969,6 +1003,11 @@ const styles = StyleSheet.create({
   },
   addBtn: {
     borderRadius: 14,
+  },
+  deleteBtn: {
+    margin: 0,
+    width: 34,
+    height: 34,
   },
   collRow: {
     marginHorizontal: 10,

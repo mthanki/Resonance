@@ -35,6 +35,8 @@ import { PlaylistPickerDialog } from './PlaylistPickerDialog';
 import { QueueItemRow } from './QueueItemRow';
 import { SleepTimerDialog } from './SleepTimerDialog';
 import { SpeedPitchModal } from './SpeedPitchModal';
+import { TrackOptionsSheet } from './TrackOptionsSheet';
+import type { Track } from '@/types/music';
 
 const { height: SCREEN_H, width: SCREEN_W } = Dimensions.get('window');
 const MINI_HEIGHT = 64;
@@ -216,6 +218,8 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
   );
   const [sleepOpen, setSleepOpen] = useState(false);
   const [playlistOpen, setPlaylistOpen] = useState(false);
+  const [queueMenuItem, setQueueMenuItem] = useState<{ track: Track; index: number } | null>(null);
+  const [queuePlaylistTrack, setQueuePlaylistTrack] = useState<Track | null>(null);
   const [lyricsOpen, setLyricsOpen] = useState(false);
   const [showLyricsOverlay, setShowLyricsOverlay] = useState(false);
   const [speedOpen, setSpeedOpen] = useState(false);
@@ -534,17 +538,17 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
               styles.fullRoot,
               { paddingTop: insets.top + 6, paddingBottom: Math.max(insets.bottom, 18) + 14 },
             ]}>
-            {/* Static YT Music-style album-art gradient BEHIND the album art (locked 120Hz!) */}
+            {/* Extended album-art gradient filling further down the screen */}
             <LinearGradient
-              colors={[oldPalette.colors[0], oldPalette.surface, '#000000']}
-              locations={[0, 0.42, 0.72]}
+              colors={[oldPalette.colors[0], oldPalette.colors[0], oldPalette.surface, '#000000']}
+              locations={[0, 0.30, 0.78, 1]}
               style={StyleSheet.absoluteFill}
               pointerEvents="none"
             />
             <Animated.View style={[StyleSheet.absoluteFill, paletteCrossfadeStyle]} pointerEvents="none">
               <LinearGradient
-                colors={[palette.colors[0], palette.surface, '#000000']}
-                locations={[0, 0.42, 0.72]}
+                colors={[palette.colors[0], palette.colors[0], palette.surface, '#000000']}
+                locations={[0, 0.30, 0.78, 1]}
                 style={StyleSheet.absoluteFill}
                 pointerEvents="none"
               />
@@ -641,7 +645,21 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
                   <Animated.View style={[styles.titleRow, textSwapStyle]}>
                     <View style={styles.titleMeta}>
                       <MarqueeText text={track.title} active={expanded} style={[styles.title, { fontSize: 23, lineHeight: 29 }]} />
-                      <MarqueeText text={track.artist} active={expanded} speedPxPerSec={24} style={[styles.artist, { fontSize: 16, lineHeight: 22 }]} />
+                      <Pressable
+                        hitSlop={6}
+                        onPress={() => {
+                          setExpanded(false);
+                          router.push({
+                            pathname: '/collection',
+                            params: {
+                              type: 'artist',
+                              key: track.artist.toLowerCase(),
+                              title: track.artist,
+                            },
+                          });
+                        }}>
+                        <MarqueeText text={track.artist} active={expanded} speedPxPerSec={24} style={[styles.artist, { fontSize: 16, lineHeight: 22 }]} />
+                      </Pressable>
                     </View>
                     <IconButton
                       icon={track.isFavorite ? 'heart' : 'heart-outline'}
@@ -880,6 +898,7 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
                       activeDragY={activeDragY}
                       onDragStateChange={setIsQueueDragging}
                       onPress={() => skipToQueueIndex(idx)}
+                      onLongPress={() => setQueueMenuItem({ track: item, index: idx })}
                       onRemove={removeFromQueue}
                       onMove={handleQueueMove}
                     />
@@ -977,6 +996,23 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
         onDismiss={() => setLyricsOpen(false)}
       />
       <SpeedPitchModal visible={speedOpen} onDismiss={() => setSpeedOpen(false)} />
+      <TrackOptionsSheet
+        track={queueMenuItem?.track ?? null}
+        onDismiss={() => setQueueMenuItem(null)}
+        onAddToPlaylist={(t) => setQueuePlaylistTrack(t)}
+        removeLabel="Remove from Queue"
+        onRemoveFromPlaylist={() => {
+          if (queueMenuItem) {
+            removeFromQueue(queueMenuItem.index);
+          }
+        }}
+      />
+      <PlaylistPickerDialog
+        visible={!!queuePlaylistTrack}
+        trackId={queuePlaylistTrack?.id ?? null}
+        trackTitle={queuePlaylistTrack?.title}
+        onDismiss={() => setQueuePlaylistTrack(null)}
+      />
     </View>
   );
 }

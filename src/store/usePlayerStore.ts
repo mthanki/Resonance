@@ -96,6 +96,7 @@ interface PlayerState {
   playNext: (track: Track) => void;
   addToQueueEnd: (track: Track) => void;
   removeFromQueue: (index: number) => void;
+  removeTrackIdsFromQueue: (trackIds: string[]) => void;
   moveQueueItem: (fromIndex: number, toIndex: number) => void;
   togglePlayPause: () => void;
   seekTo: (positionMs: number) => void;
@@ -220,6 +221,37 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
     set({ queue: nextQ, currentIndex: nextIdx });
     setTimeout(() => ResonanceAudio.setQueueAndPlay(nextQ.map(toPayload), nextIdx, state.positionMs), 0);
+  },
+
+  removeTrackIdsFromQueue: (trackIds) => {
+    if (!trackIds.length) return;
+    const idSet = new Set(trackIds);
+    const state = get();
+    const q = state.queue;
+    if (!q.some((t) => idSet.has(t.id))) return;
+    const currTrackId = state.currentTrackId;
+    const nextQ = q.filter((t) => !idSet.has(t.id));
+    if (nextQ.length === 0) {
+      clearPendingSeek();
+      clearPendingTrack();
+      set({ queue: [], currentIndex: 0, currentTrackId: null, isPlaying: false, positionMs: 0, durationMs: 0 });
+      ResonanceAudio.stopAndClear();
+      return;
+    }
+    const removedCurrent = currTrackId !== null && idSet.has(currTrackId);
+    if (removedCurrent) {
+      const nextIdx = Math.min(state.currentIndex, nextQ.length - 1);
+      const target = nextQ[nextIdx];
+      clearPendingSeek();
+      setPendingTrack(target.id);
+      resetSession(target.id, target.durationMs);
+      set({ queue: nextQ, currentIndex: nextIdx, currentTrackId: target.id, durationMs: target.durationMs, positionMs: 0 });
+      ResonanceAudio.setQueueAndPlay(nextQ.map(toPayload), nextIdx, 0);
+      return;
+    }
+    const nextIdx = Math.max(0, nextQ.findIndex((t) => t.id === currTrackId));
+    set({ queue: nextQ, currentIndex: nextIdx });
+    ResonanceAudio.updateQueue(nextQ.map(toPayload));
   },
 
   moveQueueItem: (fromIndex, toIndex) => {
