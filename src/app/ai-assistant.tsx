@@ -127,7 +127,8 @@ export default function AiAssistantScreen() {
     setSavingSetup(true);
     setSetupMsg(null);
     try {
-      const chosen = modelDraft.trim() || 'auto';
+      const rawModel = modelDraft.trim();
+      const chosen = /^[a-z0-9][a-z0-9._-]{2,}$/i.test(rawModel) ? rawModel : 'auto';
       const list = await fetchAvailableModels(trimmedKey);
       setModels(list);
       await setAiConfig(trimmedKey, chosen);
