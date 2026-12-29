@@ -22,6 +22,7 @@ import {
   AiCancelledError,
   AiTurnError,
   fetchAvailableModels,
+  friendlyModelLabel,
   runAiTurn,
   type AiModelOption,
   type GeminiContent,
@@ -58,12 +59,14 @@ export default function AiAssistantScreen() {
   const setAiConfig = useSettingsStore((s) => s.setAiConfig);
   const currentTrackId = usePlayerStore((s) => s.currentTrackId);
 
-  const [showSetup, setShowSetup] = useState(!savedKey || !savedModel);
+  const [showSetup, setShowSetup] = useState(!savedKey);
+  const [showModelPicker, setShowModelPicker] = useState(false);
   const [keyDraft, setKeyDraft] = useState(savedKey);
-  const [modelDraft, setModelDraft] = useState(savedModel);
+  const [modelDraft, setModelDraft] = useState(savedModel || 'auto');
   const [hideKey, setHideKey] = useState(true);
   const [models, setModels] = useState<AiModelOption[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
+  const [savingSetup, setSavingSetup] = useState(false);
   const [setupMsg, setSetupMsg] = useState<string | null>(null);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -71,13 +74,14 @@ export default function AiAssistantScreen() {
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [toolStatus, setToolStatus] = useState('');
+  const [activeModelLabel, setActiveModelLabel] = useState('');
 
-  const configured = !!savedKey.trim() && !!savedModel.trim();
+  const configured = !!savedKey.trim();
 
   const handleLoadModels = async () => {
     const trimmedKey = keyDraft.trim();
     if (!trimmedKey) {
-      setSetupMsg('Paste your Google AI Studio API key first.');
+      setSetupMsg('Paste your Google AI Studio key first.');
       return;
     }
     setLoadingModels(true);
@@ -85,38 +89,47 @@ export default function AiAssistantScreen() {
     try {
       const list = await fetchAvailableModels(trimmedKey);
       setModels(list);
-      const picked = modelDraft.trim() && list.some((m) => m.id === modelDraft.trim())
-        ? modelDraft.trim()
-        : list[0].id;
-      setModelDraft(picked);
-      await setAiConfig(trimmedKey, picked);
-      setSetupMsg(`Loaded ${list.length} models. Selected ${picked}.`);
+      setShowModelPicker(true);
     } catch (e) {
-      setSetupMsg(e instanceof Error ? e.message : 'Failed loading models.');
+      setSetupMsg(e instanceof Error ? e.message : 'Could not check available models.');
     } finally {
       setLoadingModels(false);
     }
   };
 
   const handleSaveSetup = async () => {
-    if (!keyDraft.trim()) {
-      setSetupMsg('API key is required.');
+    const trimmedKey = keyDraft.trim();
+    if (!trimmedKey) {
+      setSetupMsg('Paste your Google AI Studio API key first.');
       return;
     }
-    if (!modelDraft.trim()) {
-      setSetupMsg('Load models or enter a model ID (e.g. gemma-4 or gemini-2.5-flash).');
-      return;
-    }
-    await setAiConfig(keyDraft.trim(), modelDraft.trim());
+    setSavingSetup(true);
     setSetupMsg(null);
-    setShowSetup(false);
+    try {
+      // Validate key and cache best models automatically when on Auto
+      const chosen = modelDraft.trim() || 'auto';
+      const list = await fetchAvailableModels(trimmedKey);
+      setModels(list);
+      await setAiConfig(trimmedKey, chosen);
+      setActiveModelLabel(
+        chosen === 'auto' ? friendlyModelLabel(list[0].id, list[0].displayName) : friendlyModelLabel(chosen)
+      );
+      setShowSetup(false);
+      setShowModelPicker(false);
+    } catch (e) {
+      setSetupMsg(e instanceof Error ? e.message : 'Could not verify your API key.');
+    } finally {
+      setSavingSetup(false);
+    }
   };
 
   const handleClearKey = async () => {
     setKeyDraft('');
-    setModelDraft('');
+    setModelDraft('auto');
     setModels([]);
-    await setAiConfig('', '');
+    setActiveModelLabel('');
+    setShowModelPicker(false);
+    await setAiConfig('', 'auto');
     setSetupMsg('API key removed from this device.');
   };
 
@@ -158,12 +171,15 @@ export default function AiAssistantScreen() {
     try {
       const turn = await runAiTurn({
         apiKey: savedKey,
-        model: savedModel,
+        model: savedModel || 'auto',
         history,
         userMessage: text,
         signal: controller.signal,
         onToolStatus: (s) => setToolStatus(s),
       });
+      if (turn.usedModel) {
+        setActiveModelLabel(friendlyModelLabel(turn.usedModel));
+      }
       setHistory(turn.history);
       setMessages((prev) => [
         ...prev,
@@ -222,7 +238,9 @@ export default function AiAssistantScreen() {
             AI Playlist Assistant
           </Text>
           <Text variant="labelSmall" numberOfLines={1} style={styles.headerSub}>
-            {configured ? savedModel : 'Optional • Bring your own key'}
+            {configured
+              ? `Google AI • ${activeModelLabel || friendlyModelLabel(savedModel || 'auto')}`
+              : 'Optional • Google AI Studio key'}
           </Text>
         </View>
         {messages.length > 0 && (
@@ -262,39 +280,39 @@ export default function AiAssistantScreen() {
               />
             }
           />
-          <View style={styles.setupRow}>
-            <TextInput
-              mode="outlined"
-              dense
-              label="Model ID"
-              placeholder="Load models or enter ID"
-              placeholderTextColor="#666666"
-              value={modelDraft}
-              onChangeText={setModelDraft}
-              autoCapitalize="none"
-              autoCorrect={false}
-              style={[styles.input, { flex: 1 }]}
-              outlineColor="#333333"
-              activeOutlineColor={Colors.primary}
-              textColor="#FFFFFF"
-            />
+          <View style={styles.optionalRow}>
             <Button
-              mode="outlined"
+              mode="text"
               compact
+              icon={showModelPicker ? 'chevron-up' : 'tune-variant'}
               loading={loadingModels}
-              disabled={loadingModels}
-              textColor={Colors.primaryBright}
-              style={styles.loadBtn}
-              onPress={() => void handleLoadModels()}>
-              Load Models
+              textColor="#BBBBBB"
+              onPress={() => {
+                if (!showModelPicker && models.length === 0 && keyDraft.trim()) {
+                  void handleLoadModels();
+                } else {
+                  setShowModelPicker((v) => !v);
+                }
+              }}>
+              {showModelPicker
+                ? 'Hide model choice'
+                : `Model: ${friendlyModelLabel(modelDraft)} (change)`}
             </Button>
           </View>
-          {models.length > 0 && (
+          {showModelPicker && (
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.modelChips}>
-              {models.slice(0, 12).map((m) => (
+              <Chip
+                compact
+                selected={!modelDraft || modelDraft === 'auto'}
+                style={!modelDraft || modelDraft === 'auto' ? styles.chipActive : styles.chip}
+                textStyle={styles.chipText}
+                onPress={() => setModelDraft('auto')}>
+                Auto (Recommended)
+              </Chip>
+              {models.slice(0, 10).map((m) => (
                 <Chip
                   key={m.id}
                   compact
@@ -302,7 +320,7 @@ export default function AiAssistantScreen() {
                   style={modelDraft === m.id ? styles.chipActive : styles.chip}
                   textStyle={styles.chipText}
                   onPress={() => setModelDraft(m.id)}>
-                  {m.id}
+                  {friendlyModelLabel(m.id, m.displayName)}
                 </Chip>
               ))}
             </ScrollView>
@@ -323,10 +341,12 @@ export default function AiAssistantScreen() {
             <Button
               mode="contained"
               compact
+              loading={savingSetup}
+              disabled={savingSetup}
               buttonColor={Colors.primary}
               textColor="#FFFFFF"
               onPress={() => void handleSaveSetup()}>
-              Save
+              Save & Start
             </Button>
           </View>
         </View>
@@ -506,15 +526,10 @@ const styles = StyleSheet.create({
     backgroundColor: '#1A1A1A',
     fontSize: 13.5,
   },
-  setupRow: {
+  optionalRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-  },
-  loadBtn: {
-    borderColor: Colors.primary,
-    borderRadius: 10,
-    marginTop: 5,
+    marginTop: -2,
   },
   modelChips: {
     gap: 6,

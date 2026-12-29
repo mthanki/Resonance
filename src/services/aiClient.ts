@@ -7,8 +7,13 @@ import {
 
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const MAX_TOOL_ROUNDS = 6;
-const REQUEST_TIMEOUT_MS = 45000;
-const MAX_RETRIES = 2; // 3 total attempts per API call
+const REQUEST_TIMEOUT_MS = 40000;
+const MAX_RETRIES = 1; // 2 attempts per model, plus automatic failover in Auto mode
+const MODEL_CACHE_TTL_MS = 10 * 60 * 1000;
+
+let cachedModelsKey = '';
+let cachedModelsAt = 0;
+let cachedModelsList: AiModelOption[] = [];
 
 export interface AiModelOption {
   id: string;
@@ -31,6 +36,7 @@ export interface AiTurnResult {
   history: GeminiContent[];
   actions: AiActionBadge[];
   usedFallbackMode: boolean;
+  usedModel?: string;
 }
 
 export class AiCancelledError extends Error {
@@ -60,13 +66,25 @@ const SYSTEM_INSTRUCTION = [
 
 function modelPriority(id: string): number {
   const s = id.toLowerCase();
-  if (s.includes('gemma-4')) return 0;
-  if (s.includes('gemini-2.5-flash') && !s.includes('tts') && !s.includes('image')) return 1;
-  if (s.includes('gemini-2.0-flash') || s.includes('flash')) return 2;
-  if (s.includes('gemma-3')) return 3;
-  if (s.includes('gemini')) return 4;
-  if (s.includes('gemma')) return 5;
+  // Prefer fast, reliable Flash models with strong native tool calling first, then Gemma 4, then Gemma 3
+  if (s.includes('gemini-2.5-flash') && !s.includes('tts') && !s.includes('image') && !s.includes('lite')) return 0;
+  if (s.includes('gemini-2.0-flash') && !s.includes('lite')) return 1;
+  if (s.includes('gemma-4')) return 2;
+  if (s.includes('flash') && !s.includes('tts') && !s.includes('image')) return 3;
+  if (s.includes('gemma-3')) return 4;
+  if (s.includes('gemini')) return 5;
+  if (s.includes('gemma')) return 6;
   return 9;
+}
+
+export function friendlyModelLabel(modelId: string, displayName?: string): string {
+  if (!modelId || modelId === 'auto') return 'Auto (Recommended)';
+  if (displayName && displayName !== modelId && displayName.length <= 28) return displayName;
+  return modelId
+    .replace(/^models\//, '')
+    .split('-')
+    .map((p) => (p.length > 0 ? p[0].toUpperCase() + p.slice(1) : p))
+    .join(' ');
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -219,7 +237,33 @@ export async function fetchAvailableModels(apiKey: string): Promise<AiModelOptio
   if (models.length === 0) {
     throw new Error('No compatible text-generation models returned for this key.');
   }
+  cachedModelsKey = key;
+  cachedModelsAt = Date.now();
+  cachedModelsList = models;
   return models;
+}
+
+async function getCandidateModels(apiKey: string, requestedModel: string): Promise<string[]> {
+  const req = requestedModel.trim();
+  const isAuto = !req || req === 'auto';
+  if (cachedModelsKey === apiKey && Date.now() - cachedModelsAt < MODEL_CACHE_TTL_MS && cachedModelsList.length > 0) {
+    if (isAuto) return cachedModelsList.slice(0, 4).map((m) => m.id);
+    const rest = cachedModelsList.map((m) => m.id).filter((id) => id !== req).slice(0, 2);
+    return [req, ...rest];
+  }
+  try {
+    const list = await fetchAvailableModels(apiKey);
+    if (isAuto) return list.slice(0, 4).map((m) => m.id);
+    const rest = list.map((m) => m.id).filter((id) => id !== req).slice(0, 2);
+    return [req, ...rest];
+  } catch (err) {
+    if (!isAuto) return [req];
+    throw err;
+  }
+}
+
+function isFailoverWorthyError(message: string): boolean {
+  return /timed out|overloaded|HTTP 503|HTTP 504|HTTP 502|HTTP 429|HTTP 404|not found|Rate limit/i.test(message);
 }
 
 function buildFallbackPrompt(): string {
@@ -369,9 +413,56 @@ export async function runAiTurn(params: {
   onToolStatus?: (status: string) => void;
 }): Promise<AiTurnResult> {
   const apiKey = params.apiKey.trim();
-  const model = params.model.trim();
   if (!apiKey) throw new Error('Add your Google AI Studio API key first.');
-  if (!model) throw new Error('Select a model first.');
+
+  const isAuto = !params.model.trim() || params.model.trim() === 'auto';
+  const candidates = await getCandidateModels(apiKey, params.model);
+  let lastError: Error | null = null;
+
+  for (let ci = 0; ci < candidates.length; ci++) {
+    const model = candidates[ci];
+    if (ci > 0) {
+      params.onToolStatus?.(`Switching to ${friendlyModelLabel(model)}…`);
+    }
+    try {
+      const res = await runSingleModelTurn({
+        apiKey,
+        model,
+        history: params.history,
+        userMessage: params.userMessage,
+        signal: params.signal,
+        onToolStatus: params.onToolStatus,
+      });
+      return { ...res, usedModel: model };
+    } catch (err) {
+      if (err instanceof AiCancelledError) throw err;
+      const e = err instanceof Error ? err : new Error('Request failed.');
+      lastError = e;
+      // Don't fail over if the key is invalid or a playlist was already modified mid-turn
+      const partialActions = err instanceof AiTurnError ? err.actions : [];
+      if (
+        !isAuto ||
+        ci === candidates.length - 1 ||
+        partialActions.length > 0 ||
+        !isFailoverWorthyError(e.message)
+      ) {
+        throw e;
+      }
+    }
+  }
+
+  throw lastError ?? new Error('No Google AI Studio model could complete the request.');
+}
+
+async function runSingleModelTurn(params: {
+  apiKey: string;
+  model: string;
+  history: GeminiContent[];
+  userMessage: string;
+  signal?: AbortSignal;
+  onToolStatus?: (status: string) => void;
+}): Promise<AiTurnResult> {
+  const { apiKey, model } = params;
 
   const contents: GeminiContent[] = [
     ...params.history,
