@@ -5,9 +5,13 @@ import { useRouter } from 'expo-router';
 import { Button, Dialog, FAB, IconButton, Menu, Portal, Text, TextInput, TouchableRipple } from 'react-native-paper';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLibraryStore } from '@/store/useLibraryStore';
+import { usePlayerStore } from '@/store/usePlayerStore';
 import { Colors } from '@/theme/tokens';
 import type { CustomPlaylist } from '@/types/music';
 import { formatTotalDuration } from '@/utils/format';
+import { TAB_BAR_HEIGHT } from './_layout';
+
+const MINI_PLAYER_HEIGHT = 64;
 
 export default function PlaylistsScreen() {
   const insets = useSafeAreaInsets();
@@ -18,6 +22,10 @@ export default function PlaylistsScreen() {
   const createPlaylist = useLibraryStore((s) => s.createPlaylist);
   const renamePlaylist = useLibraryStore((s) => s.renamePlaylist);
   const deletePlaylist = useLibraryStore((s) => s.deletePlaylist);
+  const currentTrackId = usePlayerStore((s) => s.currentTrackId);
+
+  const tabBarTotalH = TAB_BAR_HEIGHT + Math.max(insets.bottom, 10);
+  const fabBottom = currentTrackId ? tabBarTotalH + MINI_PLAYER_HEIGHT + 16 : tabBarTotalH + 16;
 
   const [createOpen, setCreateOpen] = useState(false);
   const [editing, setEditing] = useState<CustomPlaylist | null>(null);
@@ -56,9 +64,21 @@ export default function PlaylistsScreen() {
         <Text variant="headlineSmall" style={styles.title}>
           Playlists
         </Text>
+        <TouchableRipple
+          borderless
+          onPress={() => router.push('/ai-assistant' as never)}
+          style={styles.aiPill}
+          rippleColor="rgba(255, 68, 68, 0.25)">
+          <View style={styles.aiPillInner}>
+            <MaterialCommunityIcons name="shimmer" size={16} color={Colors.primaryBright} />
+            <Text style={styles.aiPillText}>AI Mix</Text>
+          </View>
+        </TouchableRipple>
       </View>
 
-      <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={{ paddingBottom: fabBottom + 84 }}
+        showsVerticalScrollIndicator={false}>
         <Text variant="titleMedium" style={styles.sectionTitle}>
           Auto-Generated Smart Playlists
         </Text>
@@ -177,7 +197,7 @@ export default function PlaylistsScreen() {
         icon="plus"
         label="New"
         color={Colors.onPrimary}
-        style={styles.fab}
+        style={[styles.fab, { bottom: fabBottom }]}
         onPress={openCreate}
       />
 
@@ -233,6 +253,9 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.background,
   },
   header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     paddingHorizontal: 18,
     paddingTop: 10,
     paddingBottom: 6,
@@ -241,8 +264,24 @@ const styles = StyleSheet.create({
     color: Colors.text,
     fontWeight: '900',
   },
-  scrollContent: {
-    paddingBottom: 220,
+  aiPill: {
+    borderRadius: 20,
+    backgroundColor: 'rgba(229, 9, 20, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 77, 77, 0.35)',
+    overflow: 'hidden',
+  },
+  aiPillInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+  },
+  aiPillText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
   },
   sectionTitle: {
     color: Colors.text,
@@ -362,7 +401,6 @@ const styles = StyleSheet.create({
   fab: {
     position: 'absolute',
     right: 18,
-    bottom: 108,
     backgroundColor: Colors.primary,
     borderRadius: 16,
   },

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type NativeScrollEvent, type NativeSyntheticEvent, Pressable, RefreshControl, StyleSheet, View } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import {
   Button,
@@ -170,6 +170,15 @@ export default function LibraryScreen() {
       }
     },
     [setChromeHiddenState]
+  );
+
+  // Reset hidden chrome & tab bar whenever Library loses focus (tab switch or pushing a playlist/detail route)
+  useFocusEffect(
+    useCallback(() => {
+      return () => {
+        setChromeHiddenState(false);
+      };
+    }, [setChromeHiddenState])
   );
 
   // Cleanup when leaving Library screen

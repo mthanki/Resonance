@@ -1,7 +1,7 @@
 import React, { useEffect } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { Tabs } from 'expo-router';
+import { Tabs, useSegments } from 'expo-router';
 import { TouchableRipple } from 'react-native-paper';
 import Animated, { useAnimatedStyle, withSpring, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -49,17 +49,27 @@ function AnimatedTabIcon({
 
 export default function TabsLayout() {
   const insets = useSafeAreaInsets();
+  const segments = useSegments();
   const bottomPad = Math.max(insets.bottom, 10);
   const tabBarHidden = useUiStore((s) => s.tabBarHidden);
   const setTabBarHidden = useUiStore((s) => s.setTabBarHidden);
   const triggerSearchFocus = useUiStore((s) => s.triggerSearchFocus);
 
+  const inLibraryTab = segments[0] === '(tabs)' && (segments[1] as string | undefined) === 'library';
+  const effectivelyHidden = tabBarHidden && inLibraryTab;
+
   const totalBarH = TAB_BAR_HEIGHT + bottomPad;
 
   const barWrapStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: withTiming(tabBarHidden ? totalBarH + 4 : 0, { duration: 220 }) }],
-    opacity: withTiming(tabBarHidden ? 0 : 1, { duration: 180 }),
+    transform: [{ translateY: withTiming(effectivelyHidden ? totalBarH + 4 : 0, { duration: 220 }) }],
+    opacity: withTiming(effectivelyHidden ? 0 : 1, { duration: 180 }),
   }));
+
+  useEffect(() => {
+    if (!inLibraryTab && tabBarHidden) {
+      setTabBarHidden(false);
+    }
+  }, [inLibraryTab, tabBarHidden, setTabBarHidden]);
 
   useEffect(() => {
     return () => setTabBarHidden(false);
@@ -77,7 +87,7 @@ export default function TabsLayout() {
       }}
       tabBar={({ state, emitter, navigateToTab }) => (
         <Animated.View
-          pointerEvents={tabBarHidden ? 'none' : 'auto'}
+          pointerEvents={effectivelyHidden ? 'none' : 'auto'}
           style={[styles.outerWrap, { paddingBottom: bottomPad, height: totalBarH }, barWrapStyle]}>
           <View style={styles.bar}>
             {state.routes.map((route, index) => {
