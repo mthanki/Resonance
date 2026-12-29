@@ -30,6 +30,9 @@ interface TrackRow {
   bitrate_kbps: number;
   track_number: number;
   year: number;
+  genre?: string | null;
+  album_artist?: string | null;
+  composer?: string | null;
   folder_path: string;
   folder_name: string;
   content_uri: string;
@@ -60,6 +63,9 @@ function mapTrackRow(r: TrackRow): Track {
     bitrateKbps: r.bitrate_kbps,
     trackNumber: r.track_number,
     year: r.year,
+    genre: r.genre ?? '',
+    albumArtist: r.album_artist ?? '',
+    composer: r.composer ?? '',
     folderPath: r.folder_path,
     folderName: r.folder_name,
     contentUri: r.content_uri,
@@ -85,6 +91,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sortDesc: false,
   pinnedTileIds: [],
   hiddenTileIds: [],
+  aiApiKey: '',
+  aiModel: '',
 };
 
 export async function getDb(): Promise<SQLite.SQLiteDatabase> {
@@ -173,6 +181,14 @@ export async function getDb(): Promise<SQLite.SQLiteDatabase> {
       } catch {
         // column already exists
       }
+      // Safe migrations for richer AI/library metadata
+      for (const col of ['genre', 'album_artist', 'composer']) {
+        try {
+          await db.execAsync(`ALTER TABLE tracks ADD COLUMN ${col} TEXT NOT NULL DEFAULT '';`);
+        } catch {
+          // column already exists
+        }
+      }
       return db;
     })();
   }
@@ -198,8 +214,8 @@ export async function syncScannedTracks(
         `INSERT INTO tracks (
           id, media_store_id, title, artist, album, album_id, duration_ms,
           date_added, date_modified, size_bytes, mime_type, format, bitrate_kbps,
-          track_number, year, folder_path, folder_name, content_uri, source, is_missing
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+          track_number, year, genre, album_artist, composer, folder_path, folder_name, content_uri, source, is_missing
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
         ON CONFLICT(id) DO UPDATE SET
           media_store_id = excluded.media_store_id,
           title = CASE WHEN tracks.is_meta_edited = 1 THEN tracks.title ELSE excluded.title END,
@@ -215,6 +231,9 @@ export async function syncScannedTracks(
           bitrate_kbps = excluded.bitrate_kbps,
           track_number = CASE WHEN tracks.is_meta_edited = 1 THEN tracks.track_number ELSE excluded.track_number END,
           year = CASE WHEN tracks.is_meta_edited = 1 THEN tracks.year ELSE excluded.year END,
+          genre = CASE WHEN excluded.genre != '' THEN excluded.genre ELSE tracks.genre END,
+          album_artist = CASE WHEN excluded.album_artist != '' THEN excluded.album_artist ELSE tracks.album_artist END,
+          composer = CASE WHEN excluded.composer != '' THEN excluded.composer ELSE tracks.composer END,
           folder_path = excluded.folder_path,
           folder_name = excluded.folder_name,
           content_uri = excluded.content_uri,
@@ -236,6 +255,9 @@ export async function syncScannedTracks(
           t.bitrateKbps,
           t.trackNumber,
           t.year,
+          t.genre ?? '',
+          t.albumArtist ?? '',
+          t.composer ?? '',
           t.folderPath,
           t.folderName,
           t.contentUri,
@@ -680,6 +702,10 @@ export async function loadSettings(): Promise<AppSettings> {
         merged.pinnedTileIds = parsed.filter((x): x is string => typeof x === 'string');
       } else if (r.key === 'hiddenTileIds' && Array.isArray(parsed)) {
         merged.hiddenTileIds = parsed.filter((x): x is string => typeof x === 'string');
+      } else if (r.key === 'aiApiKey' && typeof parsed === 'string') {
+        merged.aiApiKey = parsed;
+      } else if (r.key === 'aiModel' && typeof parsed === 'string') {
+        merged.aiModel = parsed;
       }
     } catch {
       // ignore corrupted entry
@@ -832,6 +858,8 @@ export async function exportBackupData(): Promise<ResonanceBackupPayload> {
     });
   }
   const settings = await loadSettings();
+  // Never export user API keys in backup files
+  const safeSettings: AppSettings = { ...settings, aiApiKey: '' };
   return {
     version: 1,
     exportedAt: Date.now(),
@@ -845,8 +873,53 @@ export async function exportBackupData(): Promise<ResonanceBackupPayload> {
       isFavorite: r.is_favorite === 1,
     })),
     playlists,
-    settings,
+    settings: safeSettings,
   };
+}
+
+// ---------- Play History Time-of-Day Queries (for AI Assistant / future MCP) ----------
+
+export async function getTracksPlayedInTimeWindow(
+  startHour: number,
+  endHour: number,
+  days = 0,
+  limit = 40
+): Promise<Array<{ trackId: string; windowPlays: number; lastPlayedAt: number; totalListenMs: number }>> {
+  const db = await getDb();
+  const minTs = days > 0 ? Date.now() - days * DAY_MS : 0;
+  const rows = await db.getAllAsync<{ track_id: string; played_at: number; listen_ms: number }>(
+    `SELECT ph.track_id, ph.played_at, ph.listen_ms
+     FROM play_history ph
+     JOIN tracks t ON t.id = ph.track_id
+     WHERE t.is_missing = 0 AND ph.played_at >= ?
+     ORDER BY ph.played_at DESC`,
+    [minTs]
+  );
+  const buckets = new Map<string, { trackId: string; windowPlays: number; lastPlayedAt: number; totalListenMs: number }>();
+  for (const r of rows) {
+    const h = new Date(r.played_at).getHours();
+    const inWindow =
+      startHour <= endHour
+        ? h >= startHour && h < endHour
+        : h >= startHour || h < endHour; // wraps past midnight (e.g., 22 -> 5)
+    if (!inWindow) continue;
+    const prev = buckets.get(r.track_id);
+    if (prev) {
+      prev.windowPlays++;
+      prev.totalListenMs += r.listen_ms;
+      if (r.played_at > prev.lastPlayedAt) prev.lastPlayedAt = r.played_at;
+    } else {
+      buckets.set(r.track_id, {
+        trackId: r.track_id,
+        windowPlays: 1,
+        lastPlayedAt: r.played_at,
+        totalListenMs: r.listen_ms,
+      });
+    }
+  }
+  return Array.from(buckets.values())
+    .sort((a, b) => b.windowPlays - a.windowPlays || b.lastPlayedAt - a.lastPlayedAt)
+    .slice(0, Math.max(1, Math.min(80, limit)));
 }
 
 export async function importBackupData(payload: ResonanceBackupPayload): Promise<{ restoredStats: number; restoredPlaylists: number }> {

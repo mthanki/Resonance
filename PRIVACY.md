@@ -1,6 +1,6 @@
 # Privacy Policy — Resonance
 
-**Last updated:** December 26, 2026
+**Last updated:** December 30, 2026
 
 Resonance (`com.resonance.musicplayer`) is an offline-first music player for Android.
 
@@ -21,6 +21,7 @@ When you choose to search for lyrics, artist bios, or cover art, Resonance sends
 - **Wikipedia & Wikimedia Commons** (`wikipedia.org`, `commons.wikimedia.org`) — artist info and images
 - **Openverse** (`api.openverse.org`) — open image search
 - **iTunes Search API** (`itunes.apple.com`) — album cover lookup
+- **Google AI Studio** (`generativelanguage.googleapis.com`) — *strictly optional, off by default*, only used if you enter your own API key in the AI Playlist Assistant. Only library metadata (`title`, `artist`, `album`, `genre`, `year`, `duration`, play/skip stats) is sent when you send a prompt; audio files are never uploaded, and your API key stays on your device (excluded from backups).
 - **External Browser**: Tapping the Google Images button opens your device's browser directly.
 
 ## Open Source

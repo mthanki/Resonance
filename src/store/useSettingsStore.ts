@@ -21,6 +21,7 @@ interface SettingsState {
   setSort: (sortKey: TrackSortKey, sortDesc: boolean) => Promise<void>;
   togglePinTile: (trackId: string) => Promise<void>;
   toggleHideTile: (trackId: string) => Promise<void>;
+  setAiConfig: (apiKey: string, model: string) => Promise<void>;
   setEnhanceSheetOpen: (open: boolean) => void;
 }
 
@@ -140,6 +141,16 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     await Promise.all([
       saveSetting('hiddenTileIds', hiddenTileIds),
       saveSetting('pinnedTileIds', pinnedTileIds),
+    ]);
+  },
+
+  setAiConfig: async (aiApiKey, aiModel) => {
+    const trimmedKey = aiApiKey.trim();
+    const trimmedModel = aiModel.trim();
+    set((s) => ({ settings: { ...s.settings, aiApiKey: trimmedKey, aiModel: trimmedModel } }));
+    await Promise.all([
+      saveSetting('aiApiKey', trimmedKey),
+      saveSetting('aiModel', trimmedModel),
     ]);
   },
 

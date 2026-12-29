@@ -183,6 +183,7 @@ export default function RootLayout() {
               <Stack.Screen name="drive" options={{ animation: 'fade_from_bottom' }} />
               <Stack.Screen name="stats" options={{ animation: 'slide_from_right' }} />
               <Stack.Screen name="smart-builder" options={{ animation: 'slide_from_right' }} />
+              <Stack.Screen name="ai-assistant" options={{ animation: 'slide_from_right' }} />
               <Stack.Screen name="tag-cleaner" options={{ animation: 'slide_from_right' }} />
             </Stack>
             <MorphingPlayerHost />

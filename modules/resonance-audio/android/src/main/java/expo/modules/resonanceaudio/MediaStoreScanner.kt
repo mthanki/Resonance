@@ -58,6 +58,9 @@ class MediaStoreScanner(private val context: Context) {
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
       projection.add(MediaStore.Audio.Media.BITRATE)
+      projection.add(MediaStore.Audio.Media.GENRE)
+      projection.add(MediaStore.Audio.Media.ALBUM_ARTIST)
+      projection.add(MediaStore.Audio.Media.COMPOSER)
     }
 
     val pendingClause = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -93,6 +96,15 @@ class MediaStoreScanner(private val context: Context) {
         } else -1
         val bitrateCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
           cursor.getColumnIndex(MediaStore.Audio.Media.BITRATE)
+        } else -1
+        val genreCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+          cursor.getColumnIndex(MediaStore.Audio.Media.GENRE)
+        } else -1
+        val albumArtistCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+          cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ARTIST)
+        } else -1
+        val composerCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+          cursor.getColumnIndex(MediaStore.Audio.Media.COMPOSER)
         } else -1
 
         while (cursor.moveToNext()) {
@@ -144,6 +156,9 @@ class MediaStoreScanner(private val context: Context) {
           } else {
             estimateBitrateKbps(size, duration)
           }
+          val genre = if (genreCol >= 0 && !cursor.isNull(genreCol)) cursor.getString(genreCol)?.trim().orEmpty() else ""
+          val albumArtist = if (albumArtistCol >= 0 && !cursor.isNull(albumArtistCol)) cursor.getString(albumArtistCol)?.trim().orEmpty() else ""
+          val composer = if (composerCol >= 0 && !cursor.isNull(composerCol)) cursor.getString(composerCol)?.trim().orEmpty() else ""
 
           results.add(
             mapOf(
@@ -162,6 +177,9 @@ class MediaStoreScanner(private val context: Context) {
               "bitrateKbps" to bitrate,
               "trackNumber" to trackNumber,
               "year" to year,
+              "genre" to genre,
+              "albumArtist" to albumArtist,
+              "composer" to composer,
               "folderPath" to folderPath,
               "folderName" to folderName,
               "contentUri" to contentUri,
@@ -221,6 +239,9 @@ class MediaStoreScanner(private val context: Context) {
             ?.substringBefore('/')?.toIntOrNull() ?: 0
           val bitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
             ?.toIntOrNull()?.div(1000) ?: estimateBitrateKbps(file.length(), durationMs)
+          val genre = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)?.trim().orEmpty()
+          val albumArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)?.trim().orEmpty()
+          val composer = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COMPOSER)?.trim().orEmpty()
           val stableId = "saf_${uri.toString().hashCode().toUInt()}"
           val now = file.lastModified().takeIf { it > 0 } ?: System.currentTimeMillis()
           out.add(
@@ -240,6 +261,9 @@ class MediaStoreScanner(private val context: Context) {
               "bitrateKbps" to bitrate,
               "trackNumber" to trackNum,
               "year" to year,
+              "genre" to genre,
+              "albumArtist" to albumArtist,
+              "composer" to composer,
               "folderPath" to folderPath,
               "folderName" to folderPath.substringAfterLast('/'),
               "contentUri" to uri.toString(),

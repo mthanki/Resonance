@@ -18,6 +18,9 @@ export interface Track {
   bitrateKbps: number;
   trackNumber: number;
   year: number;
+  genre?: string;
+  albumArtist?: string;
+  composer?: string;
   folderPath: string;
   folderName: string;
   contentUri: string;
@@ -106,4 +109,6 @@ export interface AppSettings {
   sortDesc: boolean;
   pinnedTileIds: string[];
   hiddenTileIds: string[];
+  aiApiKey: string;
+  aiModel: string;
 }

@@ -194,6 +194,15 @@ export default function SettingsScreen() {
           onPress={() => router.push('/smart-builder' as never)}
         />
         <List.Item
+          title="AI Playlist Assistant"
+          description="Optional BYO Google AI Studio key • Build & edit mixes via chat"
+          titleStyle={styles.itemTitle}
+          descriptionStyle={styles.itemDesc}
+          left={(p) => <List.Icon {...p} icon="creation" color={Colors.primaryBright} />}
+          right={(p) => <List.Icon {...p} icon="chevron-right" color={Colors.textSubtle} />}
+          onPress={() => router.push('/ai-assistant' as never)}
+        />
+        <List.Item
           title="Big Buttons / Drive Mode"
           description="Huge high-contrast playback controls for driving or workouts"
           titleStyle={styles.itemTitle}

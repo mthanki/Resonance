@@ -26,6 +26,9 @@ export interface ScannedTrack {
   bitrateKbps: number;
   trackNumber: number;
   year: number;
+  genre?: string;
+  albumArtist?: string;
+  composer?: string;
   folderPath: string;
   folderName: string;
   contentUri: string;
