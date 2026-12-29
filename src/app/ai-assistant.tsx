@@ -2,8 +2,10 @@ import React, { useRef, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
+  TextInput as RNTextInput,
   View,
 } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
@@ -41,11 +43,27 @@ interface ChatMessage {
   retryPrompt?: string;
 }
 
-const STARTER_PROMPTS = [
-  '45-min late-night mix of songs I haven\'t played in a month',
-  'What are my top artists and listening habits?',
-  'Which songs do I skip the most?',
-  'Make a workout playlist from my favorites',
+const SUGGESTIONS: Array<{ icon: keyof typeof MaterialCommunityIcons.glyphMap; label: string; prompt: string }> = [
+  {
+    icon: 'weather-night',
+    label: '45-min late-night mix',
+    prompt: 'Make a 45-minute late-night playlist of songs I haven\'t played in a month',
+  },
+  {
+    icon: 'chart-line',
+    label: 'Top artists & stats',
+    prompt: 'What are my top artists and listening habits?',
+  },
+  {
+    icon: 'skip-next-outline',
+    label: 'Most skipped songs',
+    prompt: 'Which songs do I skip the most?',
+  },
+  {
+    icon: 'heart-outline',
+    label: 'Favorites workout mix',
+    prompt: 'Make an energetic workout playlist from my favorites',
+  },
 ];
 
 export default function AiAssistantScreen() {
@@ -77,6 +95,9 @@ export default function AiAssistantScreen() {
   const [activeModelLabel, setActiveModelLabel] = useState('');
 
   const configured = !!savedKey.trim();
+  const subtitleLabel = configured
+    ? activeModelLabel || friendlyModelLabel(savedModel || 'auto')
+    : 'Setup key';
 
   const handleLoadModels = async () => {
     const trimmedKey = keyDraft.trim();
@@ -106,13 +127,14 @@ export default function AiAssistantScreen() {
     setSavingSetup(true);
     setSetupMsg(null);
     try {
-      // Validate key and cache best models automatically when on Auto
       const chosen = modelDraft.trim() || 'auto';
       const list = await fetchAvailableModels(trimmedKey);
       setModels(list);
       await setAiConfig(trimmedKey, chosen);
       setActiveModelLabel(
-        chosen === 'auto' ? friendlyModelLabel(list[0].id, list[0].displayName) : friendlyModelLabel(chosen)
+        chosen === 'auto'
+          ? friendlyModelLabel(list[0].id, list[0].displayName)
+          : friendlyModelLabel(chosen)
       );
       setShowSetup(false);
       setShowModelPicker(false);
@@ -152,13 +174,12 @@ export default function AiAssistantScreen() {
     if (!text || busy) return;
     if (!configured) {
       setShowSetup(true);
-      setSetupMsg('Add your API key and select a model first.');
+      setSetupMsg('Paste your Google AI Studio API key first.');
       return;
     }
     if (!isRetry) {
       setInput('');
-      const userMsg: ChatMessage = { id: `u_${Date.now()}`, role: 'user', text };
-      setMessages((prev) => [...prev, userMsg]);
+      setMessages((prev) => [...prev, { id: `u_${Date.now()}`, role: 'user', text }]);
     } else {
       setMessages((prev) => prev.filter((m) => !(m.isError && m.retryPrompt === text)));
     }
@@ -197,7 +218,7 @@ export default function AiAssistantScreen() {
           {
             id: `c_${Date.now()}`,
             role: 'assistant',
-            text: 'Request cancelled.',
+            text: 'Stopped.',
             isError: true,
             retryPrompt: text,
           },
@@ -209,7 +230,7 @@ export default function AiAssistantScreen() {
           {
             id: `e_${Date.now()}`,
             role: 'assistant',
-            text: e instanceof Error ? e.message : 'Request failed.',
+            text: e instanceof Error ? e.message : 'Something went wrong.',
             actions: partialActions && partialActions.length > 0 ? partialActions : undefined,
             isError: true,
             retryPrompt: text,
@@ -217,47 +238,59 @@ export default function AiAssistantScreen() {
         ]);
       }
     } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-      }
+      if (abortRef.current === controller) abortRef.current = null;
       setBusy(false);
       setToolStatus('');
       setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 60);
     }
   };
 
+  const canSend = input.trim().length > 0 && !busy;
+
   return (
     <KeyboardAvoidingView
       style={[styles.root, { paddingTop: insets.top }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      {/* Header */}
+      {/* Minimal Gemini-style Top Bar */}
       <View style={styles.header}>
-        <IconButton icon="arrow-left" iconColor="#FFFFFF" onPress={() => router.back()} />
-        <View style={styles.headerCenter}>
-          <Text variant="titleMedium" style={styles.headerTitle}>
-            AI Playlist Assistant
-          </Text>
-          <Text variant="labelSmall" numberOfLines={1} style={styles.headerSub}>
-            {configured
-              ? `Google AI • ${activeModelLabel || friendlyModelLabel(savedModel || 'auto')}`
-              : 'Optional • Google AI Studio key'}
-          </Text>
-        </View>
-        {messages.length > 0 && (
-          <IconButton icon="chat-plus-outline" iconColor="#FFFFFF" onPress={handleNewChat} />
-        )}
-        <IconButton
-          icon="cog-outline"
-          iconColor={showSetup ? Colors.primaryBright : '#FFFFFF'}
+        <IconButton icon="arrow-left" size={24} iconColor="#E8EAED" onPress={() => router.back()} />
+        <Pressable
           onPress={() => setShowSetup((v) => !v)}
-        />
+          style={styles.headerCenter}>
+          <Text style={styles.headerTitle}>Resonance</Text>
+          <View style={styles.modelPill}>
+            <Text numberOfLines={1} style={styles.modelPillText}>
+              {subtitleLabel}
+            </Text>
+            <MaterialCommunityIcons
+              name={showSetup ? 'chevron-up' : 'chevron-down'}
+              size={14}
+              color="#9AA0A6"
+            />
+          </View>
+        </Pressable>
+        {messages.length > 0 ? (
+          <IconButton
+            icon="square-edit-outline"
+            size={22}
+            iconColor="#E8EAED"
+            onPress={handleNewChat}
+          />
+        ) : (
+          <IconButton
+            icon="tune-variant"
+            size={22}
+            iconColor={showSetup ? Colors.primaryBright : '#E8EAED'}
+            onPress={() => setShowSetup((v) => !v)}
+          />
+        )}
       </View>
 
-      {/* Collapsible API Key & Model Setup */}
+      {/* Collapsible API Key Setup (API key only; models auto-discovered) */}
       {showSetup && (
         <View style={styles.setupCard}>
           <Text variant="labelSmall" style={styles.privacyNote}>
-            Your Google AI Studio key stays on this device only (never included in backups). Only song metadata is sent when you tap Send — never audio files.
+            Paste your Google AI Studio key once. Stays on this device only (never in backups), and only song metadata is sent when you ask — never audio files.
           </Text>
           <TextInput
             mode="outlined"
@@ -268,14 +301,14 @@ export default function AiAssistantScreen() {
             secureTextEntry={hideKey}
             autoCapitalize="none"
             autoCorrect={false}
-            style={styles.input}
-            outlineColor="#333333"
+            style={styles.keyInput}
+            outlineColor="#2F3033"
             activeOutlineColor={Colors.primary}
             textColor="#FFFFFF"
             right={
               <TextInput.Icon
                 icon={hideKey ? 'eye' : 'eye-off'}
-                color="#AAAAAA"
+                color="#9AA0A6"
                 onPress={() => setHideKey((v) => !v)}
               />
             }
@@ -284,9 +317,9 @@ export default function AiAssistantScreen() {
             <Button
               mode="text"
               compact
-              icon={showModelPicker ? 'chevron-up' : 'tune-variant'}
+              icon={showModelPicker ? 'chevron-up' : 'auto-fix'}
               loading={loadingModels}
-              textColor="#BBBBBB"
+              textColor="#B0B3B8"
               onPress={() => {
                 if (!showModelPicker && models.length === 0 && keyDraft.trim()) {
                   void handleLoadModels();
@@ -296,7 +329,7 @@ export default function AiAssistantScreen() {
               }}>
               {showModelPicker
                 ? 'Hide model choice'
-                : `Model: ${friendlyModelLabel(modelDraft)} (change)`}
+                : `Model: ${friendlyModelLabel(modelDraft)} (optional)`}
             </Button>
           </View>
           {showModelPicker && (
@@ -345,6 +378,7 @@ export default function AiAssistantScreen() {
               disabled={savingSetup}
               buttonColor={Colors.primary}
               textColor="#FFFFFF"
+              style={styles.saveBtn}
               onPress={() => void handleSaveSetup()}>
               Save & Start
             </Button>
@@ -352,134 +386,144 @@ export default function AiAssistantScreen() {
         </View>
       )}
 
-      {/* Messages */}
+      {/* Main Chat Canvas (true Gemini mobile editorial style) */}
       <ScrollView
         ref={scrollRef}
         style={styles.chatScroll}
-        contentContainerStyle={styles.chatContent}
+        contentContainerStyle={[
+          styles.chatContent,
+          messages.length === 0 && styles.emptyScrollContent,
+        ]}
         keyboardShouldPersistTaps="handled">
         {messages.length === 0 ? (
           <View style={styles.emptyWrap}>
-            <MaterialCommunityIcons name="creation" size={34} color={Colors.primary} />
-            <Text variant="titleMedium" style={styles.emptyTitle}>
-              Build & edit playlists with AI
+            <MaterialCommunityIcons name="shimmer" size={32} color={Colors.primaryBright} />
+            <Text style={styles.greetingTitle}>Hi, what should we play?</Text>
+            <Text style={styles.greetingSub}>
+              Build playlists, explore stats, or ask about your library
             </Text>
-            <Text variant="bodySmall" style={styles.emptySub}>
-              Ask about your listening history, create mixes by mood or length, and send follow-ups to tweak tracks or rename playlists.
-            </Text>
-            <View style={styles.starters}>
-              {STARTER_PROMPTS.map((p) => (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.suggestionRow}>
+              {SUGGESTIONS.map((s) => (
                 <TouchableRipple
-                  key={p}
-                  onPress={() => void handleSend(p)}
-                  style={styles.starterCard}>
-                  <Text variant="bodySmall" style={styles.starterText}>
-                    {p}
-                  </Text>
+                  key={s.label}
+                  borderless
+                  onPress={() => void handleSend(s.prompt)}
+                  style={styles.suggestionPill}>
+                  <View style={styles.suggestionInner}>
+                    <MaterialCommunityIcons name={s.icon} size={16} color={Colors.primaryBright} />
+                    <Text style={styles.suggestionText}>{s.label}</Text>
+                  </View>
                 </TouchableRipple>
               ))}
-            </View>
+            </ScrollView>
           </View>
         ) : (
-          messages.map((m) => (
-            <View
-              key={m.id}
-              style={[
-                styles.bubble,
-                m.role === 'user' ? styles.userBubble : m.isError ? styles.errBubble : styles.aiBubble,
-              ]}>
-              <Text
-                variant="bodyMedium"
-                selectable
-                style={m.isError ? styles.errText : styles.bubbleText}>
-                {m.text}
-              </Text>
-              {m.actions && m.actions.length > 0 && (
-                <View style={styles.actionChips}>
-                  {m.actions.map((act, idx) => (
-                    <Chip
-                      key={`${m.id}_${idx}`}
-                      compact
-                      icon={act.type === 'playing' ? 'play-circle-outline' : 'playlist-music'}
-                      style={styles.actionChip}
-                      textStyle={styles.actionChipText}
-                      onPress={() => {
-                        if (act.playlistId && act.type !== 'playlist_deleted') {
-                          router.push(`/playlist/${act.playlistId}` as never);
-                        } else if (act.type === 'playing') {
-                          usePlayerStore.getState().setNowPlayingOpen(true);
-                        }
-                      }}>
-                      {act.label}
-                    </Chip>
-                  ))}
+          messages.map((m) =>
+            m.role === 'user' ? (
+              <View key={m.id} style={styles.userBubble}>
+                <Text selectable style={styles.userText}>
+                  {m.text}
+                </Text>
+              </View>
+            ) : (
+              <View key={m.id} style={styles.aiBlock}>
+                <View style={styles.aiIconCol}>
+                  <MaterialCommunityIcons
+                    name={m.isError ? 'alert-circle-outline' : 'shimmer'}
+                    size={19}
+                    color={m.isError ? '#FF7070' : Colors.primaryBright}
+                  />
                 </View>
-              )}
-              {m.isError && m.retryPrompt && !busy && (
-                <Button
-                  compact
-                  mode="outlined"
-                  icon="refresh"
-                  textColor="#FFFFFF"
-                  style={styles.retryBtn}
-                  onPress={() => void handleSend(m.retryPrompt, true)}>
-                  Retry
-                </Button>
-              )}
-            </View>
-          ))
+                <View style={styles.aiBody}>
+                  <Text selectable style={m.isError ? styles.errText : styles.aiText}>
+                    {m.text}
+                  </Text>
+                  {m.actions && m.actions.length > 0 && (
+                    <View style={styles.actionChips}>
+                      {m.actions.map((act, idx) => (
+                        <Chip
+                          key={`${m.id}_${idx}`}
+                          compact
+                          icon={act.type === 'playing' ? 'play-circle-outline' : 'playlist-music'}
+                          style={styles.actionChip}
+                          textStyle={styles.actionChipText}
+                          onPress={() => {
+                            if (act.playlistId && act.type !== 'playlist_deleted') {
+                              router.push(`/playlist/${act.playlistId}` as never);
+                            } else if (act.type === 'playing') {
+                              usePlayerStore.getState().setNowPlayingOpen(true);
+                            }
+                          }}>
+                          {act.label}
+                        </Chip>
+                      ))}
+                    </View>
+                  )}
+                  {m.isError && m.retryPrompt && !busy && (
+                    <Button
+                      compact
+                      mode="outlined"
+                      icon="refresh"
+                      textColor="#E8EAED"
+                      style={styles.retryBtn}
+                      onPress={() => void handleSend(m.retryPrompt, true)}>
+                      Retry
+                    </Button>
+                  )}
+                </View>
+              </View>
+            )
+          )
         )}
+
         {busy && (
-          <View style={styles.thinkingRow}>
-            <ActivityIndicator size="small" color={Colors.primary} />
-            <Text variant="labelSmall" style={styles.thinkingText}>
-              {toolStatus || 'Working…'}
-            </Text>
+          <View style={styles.aiBlock}>
+            <View style={styles.aiIconCol}>
+              <ActivityIndicator size={16} color={Colors.primaryBright} />
+            </View>
+            <Text style={styles.thinkingText}>{toolStatus || 'Thinking…'}</Text>
           </View>
         )}
       </ScrollView>
 
-      {/* Composer */}
+      {/* Gemini-style Floating Pill Composer */}
       <View
         style={[
-          styles.composer,
-          { paddingBottom: currentTrackId ? 76 + Math.max(insets.bottom, 10) : Math.max(insets.bottom, 10) },
+          styles.composerOuter,
+          { paddingBottom: currentTrackId ? 76 + Math.max(insets.bottom, 12) : Math.max(insets.bottom, 14) },
         ]}>
-        <TextInput
-          mode="outlined"
-          dense
-          multiline
-          maxLength={600}
-          placeholder="Ask for a playlist or follow up to edit…"
-          placeholderTextColor="#777777"
-          value={input}
-          onChangeText={setInput}
-          style={styles.composerInput}
-          outlineColor="#2A2A2A"
-          activeOutlineColor={Colors.primary}
-          textColor="#FFFFFF"
-          onSubmitEditing={() => void handleSend()}
-        />
-        {busy ? (
-          <IconButton
-            icon="stop"
-            mode="contained"
-            containerColor="#3F1D24"
-            iconColor="#FF8A8A"
-            onPress={handleCancel}
-            style={styles.sendBtn}
+        <View style={styles.composerPill}>
+          <RNTextInput
+            multiline
+            maxLength={600}
+            placeholder="Ask Resonance AI"
+            placeholderTextColor="#8A8E93"
+            value={input}
+            onChangeText={setInput}
+            style={styles.composerInput}
+            underlineColorAndroid="transparent"
+            selectionColor={Colors.primaryBright}
           />
-        ) : (
-          <IconButton
-            icon="send"
-            mode="contained"
-            containerColor={input.trim() ? Colors.primary : '#222222'}
-            iconColor="#FFFFFF"
-            disabled={!input.trim()}
-            onPress={() => void handleSend()}
-            style={styles.sendBtn}
-          />
-        )}
+          {busy ? (
+            <Pressable onPress={handleCancel} style={[styles.circleBtn, styles.stopBtn]}>
+              <MaterialCommunityIcons name="stop" size={18} color="#FFFFFF" />
+            </Pressable>
+          ) : (
+            <Pressable
+              disabled={!canSend}
+              onPress={() => void handleSend()}
+              style={[styles.circleBtn, canSend ? styles.sendActiveBtn : styles.sendIdleBtn]}>
+              <MaterialCommunityIcons
+                name="arrow-up"
+                size={20}
+                color={canSend ? '#000000' : '#5F6368'}
+              />
+            </Pressable>
+          )}
+        </View>
       </View>
     </KeyboardAvoidingView>
   );
@@ -493,37 +537,50 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
     paddingHorizontal: 4,
-    paddingBottom: 4,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: '#1E1E1E',
+    paddingBottom: 6,
   },
   headerCenter: {
-    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 2,
   },
   headerTitle: {
     color: '#FFFFFF',
-    fontWeight: '800',
+    fontSize: 17,
+    fontWeight: '700',
+    letterSpacing: -0.2,
   },
-  headerSub: {
-    color: '#9E9E9E',
+  modelPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    marginTop: 1,
+  },
+  modelPillText: {
+    color: '#9AA0A6',
+    fontSize: 11.5,
+    maxWidth: 180,
   },
   setupCard: {
-    marginHorizontal: 14,
-    marginTop: 10,
-    padding: 12,
-    borderRadius: 14,
-    backgroundColor: '#121212',
+    marginHorizontal: 16,
+    marginTop: 4,
+    marginBottom: 8,
+    padding: 14,
+    borderRadius: 20,
+    backgroundColor: '#131416',
     borderWidth: 1,
-    borderColor: '#262626',
+    borderColor: '#242629',
     gap: 8,
   },
   privacyNote: {
-    color: '#A0A0A0',
+    color: '#9AA0A6',
     lineHeight: 16,
   },
-  input: {
-    backgroundColor: '#1A1A1A',
+  keyInput: {
+    backgroundColor: '#1B1C1E',
     fontSize: 13.5,
   },
   optionalRow: {
@@ -536,140 +593,188 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   chip: {
-    backgroundColor: '#1F1F1F',
+    backgroundColor: '#222326',
+    borderRadius: 18,
   },
   chipActive: {
     backgroundColor: Colors.primary,
+    borderRadius: 18,
   },
   chipText: {
     color: '#FFFFFF',
     fontSize: 11.5,
   },
   setupMsg: {
-    color: '#93C5FD',
+    color: '#FF9A9A',
   },
   setupActions: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
   },
+  saveBtn: {
+    borderRadius: 20,
+  },
   chatScroll: {
     flex: 1,
   },
   chatContent: {
-    padding: 14,
-    gap: 10,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 20,
+    gap: 20,
+  },
+  emptyScrollContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
   },
   emptyWrap: {
     alignItems: 'center',
-    paddingVertical: 24,
-    paddingHorizontal: 8,
-    gap: 8,
+    paddingVertical: 28,
+    gap: 10,
   },
-  emptyTitle: {
+  greetingTitle: {
     color: '#FFFFFF',
-    fontWeight: '800',
-  },
-  emptySub: {
-    color: '#9E9E9E',
+    fontSize: 26,
+    fontWeight: '700',
+    letterSpacing: -0.5,
     textAlign: 'center',
-    lineHeight: 19,
   },
-  starters: {
-    width: '100%',
+  greetingSub: {
+    color: '#9AA0A6',
+    fontSize: 14,
+    textAlign: 'center',
+    marginBottom: 14,
+  },
+  suggestionRow: {
     gap: 8,
-    marginTop: 10,
+    paddingHorizontal: 4,
   },
-  starterCard: {
-    backgroundColor: '#141414',
-    borderRadius: 12,
+  suggestionPill: {
+    backgroundColor: '#16171A',
+    borderRadius: 22,
     borderWidth: 1,
-    borderColor: '#242424',
-    paddingVertical: 11,
+    borderColor: '#26282B',
+    overflow: 'hidden',
+  },
+  suggestionInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
     paddingHorizontal: 14,
-  },
-  starterText: {
-    color: '#E5E5E5',
-  },
-  bubble: {
-    maxWidth: '88%',
     paddingVertical: 10,
-    paddingHorizontal: 13,
-    borderRadius: 16,
+  },
+  suggestionText: {
+    color: '#E8EAED',
+    fontSize: 13.5,
+    fontWeight: '500',
   },
   userBubble: {
     alignSelf: 'flex-end',
-    backgroundColor: '#2A0A12',
-    borderWidth: 1,
-    borderColor: '#5C1124',
+    maxWidth: '82%',
+    backgroundColor: '#23171A',
+    paddingVertical: 11,
+    paddingHorizontal: 16,
+    borderRadius: 22,
+    borderBottomRightRadius: 6,
   },
-  aiBubble: {
-    alignSelf: 'flex-start',
-    backgroundColor: '#141414',
-    borderWidth: 1,
-    borderColor: '#242424',
-  },
-  errBubble: {
-    alignSelf: 'flex-start',
-    backgroundColor: '#2A1215',
-    borderWidth: 1,
-    borderColor: '#7F1D1D',
-  },
-  bubbleText: {
+  userText: {
     color: '#FFFFFF',
-    lineHeight: 20,
+    fontSize: 15,
+    lineHeight: 21,
+  },
+  aiBlock: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    paddingRight: 8,
+  },
+  aiIconCol: {
+    paddingTop: 2,
+    width: 22,
+    alignItems: 'center',
+  },
+  aiBody: {
+    flex: 1,
+  },
+  aiText: {
+    color: '#E8EAED',
+    fontSize: 15.5,
+    lineHeight: 23,
   },
   errText: {
     color: '#FCA5A5',
-    lineHeight: 19,
+    fontSize: 14.5,
+    lineHeight: 21,
   },
   actionChips: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 6,
-    marginTop: 8,
+    gap: 8,
+    marginTop: 12,
   },
   actionChip: {
-    backgroundColor: '#202020',
+    backgroundColor: '#1A1B1E',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#2D2F33',
   },
   actionChipText: {
     color: '#FFFFFF',
-    fontSize: 12,
+    fontSize: 12.5,
   },
   retryBtn: {
     alignSelf: 'flex-start',
-    marginTop: 8,
-    borderColor: '#7F1D1D',
-    borderRadius: 10,
-  },
-  thinkingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 4,
-    paddingVertical: 4,
+    marginTop: 10,
+    borderColor: '#4A2328',
+    borderRadius: 20,
   },
   thinkingText: {
-    color: '#A0A0A0',
+    color: '#9AA0A6',
+    fontSize: 14,
+    paddingTop: 1,
   },
-  composer: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
+  composerOuter: {
     paddingHorizontal: 12,
     paddingTop: 8,
-    gap: 6,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: '#1E1E1E',
     backgroundColor: '#000000',
+  },
+  composerPill: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    backgroundColor: '#17181B',
+    borderRadius: 28,
+    borderWidth: 1,
+    borderColor: '#2A2C30',
+    paddingLeft: 18,
+    paddingRight: 8,
+    paddingVertical: 6,
+    gap: 8,
+    minHeight: 52,
   },
   composerInput: {
     flex: 1,
-    backgroundColor: '#141414',
-    maxHeight: 110,
-    fontSize: 14,
+    color: '#FFFFFF',
+    fontSize: 15.5,
+    maxHeight: 120,
+    paddingVertical: 8,
+    lineHeight: 21,
   },
-  sendBtn: {
-    margin: 0,
-    marginBottom: 2,
+  circleBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 1,
+  },
+  sendActiveBtn: {
+    backgroundColor: '#FFFFFF',
+  },
+  sendIdleBtn: {
+    backgroundColor: '#24262A',
+  },
+  stopBtn: {
+    backgroundColor: Colors.primary,
   },
 });
