@@ -7,6 +7,11 @@ import { Button, Chip, Divider, IconButton, List, Modal, Portal, Snackbar, Switc
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ResonanceAudio } from '../../../modules/resonance-audio';
 import { ENHANCEMENT_PRESETS } from '@/constants/enhancementPresets';
+import {
+  fetchAvailableModels,
+  friendlyModelLabel,
+  type AiModelOption,
+} from '@/services/aiClient';
 import { exportResonanceBackup, importResonanceBackup } from '@/services/backup';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
@@ -23,6 +28,7 @@ export default function SettingsScreen() {
   const setExcludedFolders = useSettingsStore((s) => s.setExcludedFolders);
   const setPauseOnDisconnect = useSettingsStore((s) => s.setPauseOnDisconnect);
   const setShowAudioMetadata = useSettingsStore((s) => s.setShowAudioMetadata);
+  const setAiConfig = useSettingsStore((s) => s.setAiConfig);
   const removeSafFolderUri = useSettingsStore((s) => s.removeSafFolderUri);
 
   const tracks = useLibraryStore((s) => s.tracks);
@@ -36,6 +42,85 @@ export default function SettingsScreen() {
   const [snackMsg, setSnackMsg] = useState('');
   const [logsOpen, setLogsOpen] = useState(false);
   const [logsText, setLogsText] = useState('');
+
+  const [aiExpanded, setAiExpanded] = useState(false);
+  const [aiKeyDraft, setAiKeyDraft] = useState(settings.aiApiKey);
+  const [aiModelDraft, setAiModelDraft] = useState(settings.aiModel || 'auto');
+  const [hideAiKey, setHideAiKey] = useState(true);
+  const [aiModels, setAiModels] = useState<AiModelOption[]>([]);
+  const [loadingAiModels, setLoadingAiModels] = useState(false);
+  const [savingAi, setSavingAi] = useState(false);
+  const [aiMsg, setAiMsg] = useState<string | null>(null);
+
+  const aiConfigured = !!settings.aiApiKey.trim();
+
+  const handleToggleAiConfig = () => {
+    const next = !aiExpanded;
+    setAiExpanded(next);
+    if (next) {
+      setAiKeyDraft(settings.aiApiKey);
+      setAiModelDraft(settings.aiModel || 'auto');
+      setAiMsg(null);
+      if (aiModels.length === 0 && settings.aiApiKey.trim()) {
+        void handleLoadAiModels(settings.aiApiKey.trim());
+      }
+    }
+  };
+
+  const handleLoadAiModels = async (overrideKey?: string) => {
+    const trimmedKey = (overrideKey ?? aiKeyDraft).trim();
+    if (!trimmedKey) {
+      setAiMsg('Paste your Google AI Studio API key first.');
+      return;
+    }
+    setLoadingAiModels(true);
+    setAiMsg(null);
+    try {
+      const list = await fetchAvailableModels(trimmedKey);
+      setAiModels(list);
+    } catch (e) {
+      setAiMsg(e instanceof Error ? e.message : 'Could not load available models.');
+    } finally {
+      setLoadingAiModels(false);
+    }
+  };
+
+  const handleSaveAiConfig = async () => {
+    const trimmedKey = aiKeyDraft.trim();
+    if (!trimmedKey) {
+      setAiMsg('Paste your Google AI Studio API key first.');
+      return;
+    }
+    setSavingAi(true);
+    setAiMsg(null);
+    try {
+      const rawModel = aiModelDraft.trim();
+      const chosen = /^[a-z0-9][a-z0-9._-]{2,}$/i.test(rawModel) ? rawModel : 'auto';
+      const list = await fetchAvailableModels(trimmedKey);
+      setAiModels(list);
+      setAiModelDraft(chosen);
+      await setAiConfig(trimmedKey, chosen);
+      setAiExpanded(false);
+      setSnackMsg(
+        chosen === 'auto'
+          ? `AI saved — Auto (${friendlyModelLabel(list[0].id, list[0].displayName)})`
+          : `AI saved — ${friendlyModelLabel(chosen)}`
+      );
+    } catch (e) {
+      setAiMsg(e instanceof Error ? e.message : 'Could not verify your API key.');
+    } finally {
+      setSavingAi(false);
+    }
+  };
+
+  const handleClearAiKey = async () => {
+    setAiKeyDraft('');
+    setAiModelDraft('auto');
+    setAiModels([]);
+    await setAiConfig('', 'auto');
+    setAiMsg('API key removed from this device.');
+    setSnackMsg('AI API key removed');
+  };
 
   const activePreset = ENHANCEMENT_PRESETS.find((p) => p.id === settings.enhancement.preset);
   const support = ResonanceAudio.getEnhancementSupport();
@@ -194,15 +279,6 @@ export default function SettingsScreen() {
           onPress={() => router.push('/smart-builder' as never)}
         />
         <List.Item
-          title="AI Playlist Assistant"
-          description="Optional BYO Google AI Studio key • Build & edit mixes via chat"
-          titleStyle={styles.itemTitle}
-          descriptionStyle={styles.itemDesc}
-          left={(p) => <List.Icon {...p} icon="creation" color={Colors.primaryBright} />}
-          right={(p) => <List.Icon {...p} icon="chevron-right" color={Colors.textSubtle} />}
-          onPress={() => router.push('/ai-assistant' as never)}
-        />
-        <List.Item
           title="Big Buttons / Drive Mode"
           description="Huge high-contrast playback controls for driving or workouts"
           titleStyle={styles.itemTitle}
@@ -291,6 +367,138 @@ export default function SettingsScreen() {
             </Button>
           </View>
         </View>
+
+        <Divider style={styles.divider} />
+
+        {/* AI Playlist Assistant */}
+        <List.Subheader style={styles.subheader}>AI PLAYLIST ASSISTANT</List.Subheader>
+        <List.Item
+          title="Open AI Playlist Assistant"
+          description={
+            aiConfigured
+              ? 'Build & edit mixes via chat using your saved key'
+              : 'Add your Google AI Studio key below to get started'
+          }
+          titleStyle={styles.itemTitle}
+          descriptionStyle={styles.itemDesc}
+          left={(p) => <List.Icon {...p} icon="creation" color={Colors.primaryBright} />}
+          right={(p) => <List.Icon {...p} icon="chevron-right" color={Colors.textSubtle} />}
+          onPress={() => router.push('/ai-assistant' as never)}
+        />
+        <List.Item
+          title="API Key & Model"
+          description={
+            aiConfigured
+              ? `Key saved • ${friendlyModelLabel(settings.aiModel || 'auto')}`
+              : 'Not configured • Tap to add key'
+          }
+          titleStyle={styles.itemTitle}
+          descriptionStyle={styles.itemDesc}
+          left={(p) => <List.Icon {...p} icon="key-outline" color="#A78BFA" />}
+          right={(p) => (
+            <List.Icon
+              {...p}
+              icon={aiExpanded ? 'chevron-up' : 'chevron-down'}
+              color={Colors.textSubtle}
+            />
+          )}
+          onPress={handleToggleAiConfig}
+        />
+        {aiExpanded && (
+          <View style={styles.aiCard}>
+            <Text variant="labelSmall" style={styles.aiPrivacyNote}>
+              Stays on this device only (never in backups). Only song metadata is sent when you ask — never audio files.
+            </Text>
+            <TextInput
+              mode="outlined"
+              dense
+              label="Google AI Studio API Key"
+              value={aiKeyDraft}
+              onChangeText={setAiKeyDraft}
+              secureTextEntry={hideAiKey}
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={styles.aiInput}
+              outlineColor={Colors.outline}
+              activeOutlineColor={Colors.primary}
+              textColor={Colors.text}
+              right={
+                <TextInput.Icon
+                  icon={hideAiKey ? 'eye' : 'eye-off'}
+                  color={Colors.textMuted}
+                  onPress={() => setHideAiKey((v) => !v)}
+                />
+              }
+            />
+            <View style={styles.aiModelHeader}>
+              <Text variant="labelMedium" style={styles.itemTitle}>
+                Model
+              </Text>
+              <Button
+                mode="text"
+                compact
+                loading={loadingAiModels}
+                disabled={loadingAiModels}
+                textColor={Colors.textMuted}
+                onPress={() => void handleLoadAiModels()}>
+                Refresh list
+              </Button>
+            </View>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.aiModelChips}>
+              <Chip
+                compact
+                selected={!aiModelDraft || aiModelDraft === 'auto'}
+                style={!aiModelDraft || aiModelDraft === 'auto' ? styles.aiChipActive : styles.chip}
+                textStyle={styles.chipText}
+                onPress={() => setAiModelDraft('auto')}>
+                Auto (Recommended)
+              </Chip>
+              {aiModels.slice(0, 12).map((m) => (
+                <Chip
+                  key={m.id}
+                  compact
+                  selected={aiModelDraft === m.id}
+                  style={aiModelDraft === m.id ? styles.aiChipActive : styles.chip}
+                  textStyle={styles.chipText}
+                  onPress={() => setAiModelDraft(m.id)}>
+                  {friendlyModelLabel(m.id, m.displayName)}
+                </Chip>
+              ))}
+            </ScrollView>
+            {aiMsg && (
+              <Text variant="labelSmall" style={styles.aiMsg}>
+                {aiMsg}
+              </Text>
+            )}
+            <View style={styles.aiActions}>
+              {aiConfigured ? (
+                <Button
+                  mode="text"
+                  compact
+                  textColor="#FF7070"
+                  onPress={() => void handleClearAiKey()}>
+                  Remove Key
+                </Button>
+              ) : (
+                <View />
+              )}
+              <Button
+                mode="contained"
+                compact
+                loading={savingAi}
+                disabled={savingAi}
+                buttonColor={Colors.primary}
+                textColor={Colors.onPrimary}
+                style={styles.aiSaveBtn}
+                onPress={() => void handleSaveAiConfig()}>
+                Save
+              </Button>
+            </View>
+          </View>
+        )}
 
         <Divider style={styles.divider} />
 
@@ -486,6 +694,50 @@ const styles = StyleSheet.create({
   input: {
     flex: 1,
     backgroundColor: Colors.surfaceLow,
+  },
+  aiCard: {
+    marginHorizontal: 18,
+    marginTop: 4,
+    marginBottom: 10,
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: Colors.surfaceLow,
+    borderWidth: 1,
+    borderColor: Colors.outlineVariant,
+    gap: 8,
+  },
+  aiPrivacyNote: {
+    color: Colors.textMuted,
+    lineHeight: 16,
+  },
+  aiInput: {
+    backgroundColor: Colors.surfaceLowest,
+    fontSize: 13.5,
+  },
+  aiModelHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 2,
+  },
+  aiModelChips: {
+    gap: 6,
+    paddingVertical: 2,
+  },
+  aiChipActive: {
+    backgroundColor: Colors.primary,
+  },
+  aiMsg: {
+    color: '#FF9A9A',
+  },
+  aiActions: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 2,
+  },
+  aiSaveBtn: {
+    borderRadius: 20,
   },
   snack: {
     backgroundColor: Colors.surfaceHighest,

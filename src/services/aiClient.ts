@@ -8,12 +8,16 @@ import {
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const MAX_TOOL_ROUNDS = 6;
 const REQUEST_TIMEOUT_MS = 40000;
-const MAX_RETRIES = 1; // 2 attempts per model, plus automatic failover in Auto mode
+const AUTO_FAILOVER_TIMEOUT_MS = 25000;
+const MAX_RETRIES = 1; // 2 attempts on manual/final candidate
+const AUTO_MAX_CANDIDATES = 8;
 const MODEL_CACHE_TTL_MS = 10 * 60 * 1000;
 
 let cachedModelsKey = '';
 let cachedModelsAt = 0;
 let cachedModelsList: AiModelOption[] = [];
+let sessionWorkingModel = '';
+const sessionBadModels = new Set<string>();
 
 export interface AiModelOption {
   id: string;
@@ -22,6 +26,8 @@ export interface AiModelOption {
 
 export interface GeminiPart {
   text?: string;
+  thought?: boolean;
+  thoughtSignature?: string;
   functionCall?: { name: string; args?: Record<string, unknown> };
   functionResponse?: { name: string; response: Record<string, unknown> };
 }
@@ -64,17 +70,53 @@ const SYSTEM_INSTRUCTION = [
   'Keep replies concise, friendly, and clear.',
 ].join(' ');
 
-function modelPriority(id: string): number {
+function extractVersion(id: string, prefix: string): number {
+  const re = new RegExp(`${prefix}-(\\d+(?:\\.\\d+)?)`, 'i');
+  const m = id.match(re);
+  return m ? parseFloat(m[1]) : 0;
+}
+
+function modelPriority(id: string): [number, number] {
   const s = id.toLowerCase();
-  // Prefer fast, reliable Flash models with strong native tool calling first, then Gemma 4, then Gemma 3
-  if (s.includes('gemini-2.5-flash') && !s.includes('tts') && !s.includes('image') && !s.includes('lite')) return 0;
-  if (s.includes('gemini-2.0-flash') && !s.includes('lite')) return 1;
-  if (s.includes('gemma-4')) return 2;
-  if (s.includes('flash') && !s.includes('tts') && !s.includes('image')) return 3;
-  if (s.includes('gemma-3')) return 4;
-  if (s.includes('gemini')) return 5;
-  if (s.includes('gemma')) return 6;
-  return 9;
+  const isPreview = /preview|exp/.test(s);
+  const isLite = /lite/.test(s);
+  const geminiVer = extractVersion(s, 'gemini');
+  const gemmaVer = extractVersion(s, 'gemma');
+
+  // Prefer newest stable Gemini Flash first, then Lite, then Flash previews, then Gemma, then other Gemini.
+  if (s.includes('gemini') && s.includes('flash') && !isLite && !isPreview) return [0, -geminiVer];
+  if (s.includes('gemini') && s.includes('flash') && isLite && !isPreview) return [1, -geminiVer];
+  if (s.includes('gemini') && s.includes('flash') && isPreview) return [2, -geminiVer];
+  if (s.includes('gemma') && !isPreview) return [3, -gemmaVer];
+  if (s.includes('gemma')) return [4, -gemmaVer];
+  if (s.includes('gemini') && !isPreview) return [5, -geminiVer];
+  if (s.includes('gemini')) return [6, -geminiVer];
+  return [9, 0];
+}
+
+function compareModels(a: AiModelOption, b: AiModelOption): number {
+  const pa = modelPriority(a.id);
+  const pb = modelPriority(b.id);
+  if (pa[0] !== pb[0]) return pa[0] - pb[0];
+  if (pa[1] !== pb[1]) return pa[1] - pb[1];
+  return a.id.localeCompare(b.id);
+}
+
+function dedupeActions(actions: AiActionBadge[]): AiActionBadge[] {
+  const seenPlaylistIdx = new Map<string, number>();
+  const out: AiActionBadge[] = [];
+  for (const act of actions) {
+    if (act.playlistId) {
+      const prevIdx = seenPlaylistIdx.get(act.playlistId);
+      if (prevIdx !== undefined) {
+        out[prevIdx] = act;
+        continue;
+      }
+      seenPlaylistIdx.set(act.playlistId, out.length);
+    }
+    out.push(act);
+  }
+  return out;
 }
 
 export function friendlyModelLabel(modelId: string, displayName?: string): string {
@@ -121,13 +163,13 @@ function parseRetryAfterMs(res: Response, attempt: number): number {
 
 function formatApiError(status: number, body: string): string {
   if (status === 400 && /api.?key/i.test(body)) {
-    return 'Invalid Google AI Studio API key. Check your key in Setup.';
+    return 'Invalid Google AI Studio API key. Check your key in Settings → AI Playlist Assistant.';
   }
   if (status === 403) {
     return 'Access denied (HTTP 403). Your API key may lack access to this model.';
   }
   if (status === 404) {
-    return 'Model not found (HTTP 404). Tap Load Models and pick an available model.';
+    return 'Model not found (HTTP 404). Open Settings → AI Playlist Assistant to pick another model.';
   }
   if (status === 429) {
     return 'Rate limit reached (HTTP 429). Wait a few seconds and tap Retry, or switch models.';
@@ -150,11 +192,16 @@ function formatApiError(status: number, body: string): string {
 async function fetchJsonWithRetry(
   url: string,
   init: RequestInit | undefined,
-  options: { signal?: AbortSignal; onStatus?: (msg: string) => void } = {}
+  options: {
+    signal?: AbortSignal;
+    onStatus?: (msg: string) => void;
+    maxRetries?: number;
+    timeoutMs?: number;
+  } = {}
 ): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; status: number; body: string }> {
-  const { signal, onStatus } = options;
+  const { signal, onStatus, maxRetries = MAX_RETRIES, timeoutMs = REQUEST_TIMEOUT_MS } = options;
 
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (signal?.aborted) throw new AiCancelledError();
 
     const attemptController = new AbortController();
@@ -162,7 +209,7 @@ async function fetchJsonWithRetry(
     const timeoutId = setTimeout(() => {
       timedOut = true;
       attemptController.abort();
-    }, REQUEST_TIMEOUT_MS);
+    }, timeoutMs);
 
     const onUserAbort = () => attemptController.abort();
     signal?.addEventListener('abort', onUserAbort, { once: true });
@@ -175,9 +222,9 @@ async function fetchJsonWithRetry(
       }
 
       const errBody = await res.text().catch(() => '');
-      if (isRetryableStatus(res.status) && attempt < MAX_RETRIES) {
+      if (isRetryableStatus(res.status) && attempt < maxRetries) {
         const waitMs = parseRetryAfterMs(res, attempt);
-        onStatus?.(`Model busy (HTTP ${res.status}) — retrying (${attempt + 2}/${MAX_RETRIES + 1})…`);
+        onStatus?.(`Model busy (HTTP ${res.status}) — retrying (${attempt + 2}/${maxRetries + 1})…`);
         await sleep(waitMs, signal);
         continue;
       }
@@ -186,12 +233,12 @@ async function fetchJsonWithRetry(
       if (signal?.aborted) {
         throw new AiCancelledError();
       }
-      if (attempt < MAX_RETRIES) {
+      if (attempt < maxRetries) {
         const waitMs = (attempt === 0 ? 1800 : 4000) + Math.round(Math.random() * 500);
         onStatus?.(
           timedOut
-            ? `Model timed out — retrying (${attempt + 2}/${MAX_RETRIES + 1})…`
-            : `Connection hiccup — retrying (${attempt + 2}/${MAX_RETRIES + 1})…`
+            ? `Model timed out — retrying (${attempt + 2}/${maxRetries + 1})…`
+            : `Connection hiccup — retrying (${attempt + 2}/${maxRetries + 1})…`
         );
         await sleep(waitMs, signal);
         continue;
@@ -231,11 +278,19 @@ export async function fetchAvailableModels(apiKey: string): Promise<AiModelOptio
       id: (m.name ?? '').replace(/^models\//, ''),
       displayName: m.displayName || (m.name ?? '').replace(/^models\//, ''),
     }))
-    .filter((m) => m.id.length > 0 && !/embedding|imagen|veo|tts|aqa|bisect/i.test(m.id))
-    .sort((a, b) => modelPriority(a.id) - modelPriority(b.id) || a.id.localeCompare(b.id));
+    .filter(
+      (m) =>
+        m.id.length > 0 &&
+        !/embedding|imagen|veo|tts|aqa|bisect|audio|live|robotics|computer-use|image/i.test(m.id)
+    )
+    .sort(compareModels);
 
   if (models.length === 0) {
     throw new Error('No compatible text-generation models returned for this key.');
+  }
+  if (cachedModelsKey !== key) {
+    sessionWorkingModel = '';
+    sessionBadModels.clear();
   }
   cachedModelsKey = key;
   cachedModelsAt = Date.now();
@@ -246,15 +301,26 @@ export async function fetchAvailableModels(apiKey: string): Promise<AiModelOptio
 async function getCandidateModels(apiKey: string, requestedModel: string): Promise<string[]> {
   const req = requestedModel.trim();
   const isAuto = !req || req === 'auto';
+  const orderAuto = (ids: string[]) => {
+    const healthy = ids.filter((id) => !sessionBadModels.has(id));
+    const pool = healthy.length > 0 ? healthy : ids;
+    const prioritized =
+      sessionWorkingModel && pool.includes(sessionWorkingModel)
+        ? [sessionWorkingModel, ...pool.filter((id) => id !== sessionWorkingModel)]
+        : pool;
+    return prioritized.slice(0, AUTO_MAX_CANDIDATES);
+  };
   if (cachedModelsKey === apiKey && Date.now() - cachedModelsAt < MODEL_CACHE_TTL_MS && cachedModelsList.length > 0) {
-    if (isAuto) return cachedModelsList.slice(0, 4).map((m) => m.id);
-    const rest = cachedModelsList.map((m) => m.id).filter((id) => id !== req).slice(0, 2);
+    const allIds = cachedModelsList.map((m) => m.id);
+    if (isAuto) return orderAuto(allIds);
+    const rest = allIds.filter((id) => id !== req && !sessionBadModels.has(id)).slice(0, 2);
     return [req, ...rest];
   }
   try {
     const list = await fetchAvailableModels(apiKey);
-    if (isAuto) return list.slice(0, 4).map((m) => m.id);
-    const rest = list.map((m) => m.id).filter((id) => id !== req).slice(0, 2);
+    const allIds = list.map((m) => m.id);
+    if (isAuto) return orderAuto(allIds);
+    const rest = allIds.filter((id) => id !== req && !sessionBadModels.has(id)).slice(0, 2);
     return [req, ...rest];
   } catch (err) {
     if (!isAuto) return [req];
@@ -337,7 +403,11 @@ async function runFallbackJsonLoop(
   model: string,
   baseHistory: GeminiContent[],
   userMessage: string,
-  options: { signal?: AbortSignal; onToolStatus?: (status: string) => void }
+  options: {
+    signal?: AbortSignal;
+    onToolStatus?: (status: string) => void;
+    fastFailover?: boolean;
+  }
 ): Promise<AiTurnResult> {
   const contents: GeminiContent[] = [
     ...baseHistory,
@@ -360,7 +430,12 @@ async function runFallbackJsonLoop(
             generationConfig: { temperature: 0.4 },
           }),
         },
-        { signal: options.signal, onStatus: options.onToolStatus }
+        {
+          signal: options.signal,
+          onStatus: options.onToolStatus,
+          maxRetries: options.fastFailover && round === 0 ? 0 : MAX_RETRIES,
+          timeoutMs: options.fastFailover && round === 0 ? AUTO_FAILOVER_TIMEOUT_MS : REQUEST_TIMEOUT_MS,
+        }
       );
       if (!resp.ok) {
         throw new Error(formatApiError(resp.status, resp.body));
@@ -389,18 +464,18 @@ async function runFallbackJsonLoop(
       }
       const replyText = obj && typeof obj.reply === 'string' ? obj.reply : rawText || 'Done.';
       contents.push({ role: 'model', parts: [{ text: replyText }] });
-      return { replyText, history: contents, actions, usedFallbackMode: true };
+      return { replyText, history: contents, actions: dedupeActions(actions), usedFallbackMode: true };
     }
 
     return {
       replyText: 'Reached the tool-call limit for this turn. Try asking a slightly narrower follow-up.',
       history: contents,
-      actions,
+      actions: dedupeActions(actions),
       usedFallbackMode: true,
     };
   } catch (err) {
     if (err instanceof AiCancelledError) throw err;
-    throw new AiTurnError(err instanceof Error ? err.message : 'Request failed.', actions);
+    throw new AiTurnError(err instanceof Error ? err.message : 'Request failed.', dedupeActions(actions));
   }
 }
 
@@ -421,6 +496,7 @@ export async function runAiTurn(params: {
 
   for (let ci = 0; ci < candidates.length; ci++) {
     const model = candidates[ci];
+    const hasBackup = isAuto && ci < candidates.length - 1;
     if (ci > 0) {
       params.onToolStatus?.(`Switching to ${friendlyModelLabel(model)}…`);
     }
@@ -432,17 +508,22 @@ export async function runAiTurn(params: {
         userMessage: params.userMessage,
         signal: params.signal,
         onToolStatus: params.onToolStatus,
+        fastFailover: hasBackup,
       });
+      sessionWorkingModel = model;
+      sessionBadModels.delete(model);
       return { ...res, usedModel: model };
     } catch (err) {
       if (err instanceof AiCancelledError) throw err;
       const e = err instanceof Error ? err : new Error('Request failed.');
+      if (/HTTP 404|HTTP 403|not found/i.test(e.message)) {
+        sessionBadModels.add(model);
+      }
       lastError = e;
       // Don't fail over if the key is invalid or a playlist was already modified mid-turn
       const partialActions = err instanceof AiTurnError ? err.actions : [];
       if (
-        !isAuto ||
-        ci === candidates.length - 1 ||
+        !hasBackup ||
         partialActions.length > 0 ||
         !isFailoverWorthyError(e.message)
       ) {
@@ -461,8 +542,9 @@ async function runSingleModelTurn(params: {
   userMessage: string;
   signal?: AbortSignal;
   onToolStatus?: (status: string) => void;
+  fastFailover?: boolean;
 }): Promise<AiTurnResult> {
-  const { apiKey, model } = params;
+  const { apiKey, model, fastFailover } = params;
 
   const contents: GeminiContent[] = [
     ...params.history,
@@ -485,7 +567,12 @@ async function runSingleModelTurn(params: {
             generationConfig: { temperature: 0.4 },
           }),
         },
-        { signal: params.signal, onStatus: params.onToolStatus }
+        {
+          signal: params.signal,
+          onStatus: params.onToolStatus,
+          maxRetries: fastFailover && round === 0 ? 0 : MAX_RETRIES,
+          timeoutMs: fastFailover && round === 0 ? AUTO_FAILOVER_TIMEOUT_MS : REQUEST_TIMEOUT_MS,
+        }
       );
 
       if (!resp.ok) {
@@ -498,6 +585,7 @@ async function runSingleModelTurn(params: {
           return await runFallbackJsonLoop(apiKey, model, params.history, params.userMessage, {
             signal: params.signal,
             onToolStatus: params.onToolStatus,
+            fastFailover,
           });
         }
         throw new Error(formatApiError(resp.status, resp.body));
@@ -513,12 +601,13 @@ async function runSingleModelTurn(params: {
       if (fnCalls.length === 0) {
         const replyText =
           parts
+            .filter((p) => !p.thought && typeof p.text === 'string')
             .map((p) => p.text ?? '')
             .filter(Boolean)
             .join('\n')
             .trim() || 'Done.';
         contents.push({ role: 'model', parts: parts.length > 0 ? parts : [{ text: replyText }] });
-        return { replyText, history: contents, actions, usedFallbackMode: false };
+        return { replyText, history: contents, actions: dedupeActions(actions), usedFallbackMode: false };
       }
 
       contents.push({ role: 'model', parts });
@@ -542,11 +631,11 @@ async function runSingleModelTurn(params: {
     return {
       replyText: 'Reached the tool-call limit for this turn. You can send a follow-up to continue.',
       history: contents,
-      actions,
+      actions: dedupeActions(actions),
       usedFallbackMode: false,
     };
   } catch (err) {
     if (err instanceof AiCancelledError) throw err;
-    throw new AiTurnError(err instanceof Error ? err.message : 'Request failed.', actions);
+    throw new AiTurnError(err instanceof Error ? err.message : 'Request failed.', dedupeActions(actions));
   }
 }
