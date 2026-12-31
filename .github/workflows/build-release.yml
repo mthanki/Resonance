@@ -54,29 +54,69 @@ jobs:
             --no-daemon \
             --console=plain
 
-      - name: Prepare APK filename
+      - name: Sign & align APK
         id: apk
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            APK_NAME="Resonance-${GITHUB_REF_NAME}.apk"
+          set -euo pipefail
+          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
+          APK_IN="android/app/build/outputs/apk/release/app-release.apk"
+          if [[ -n "$KEYSTORE_B64" && -n "$KEYSTORE_PASS" && -n "$KEY_ALIAS" && -n "$KEY_PASS" ]]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+            "$BUILD_TOOLS/zipalign" -f -p 4 "$APK_IN" "$RUNNER_TEMP/aligned.apk"
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks "$RUNNER_TEMP/release.jks" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass "pass:$KEYSTORE_PASS" \
+              --key-pass "pass:$KEY_PASS" \
+              --out Resonance-latest.apk \
+              "$RUNNER_TEMP/aligned.apk"
+            "$BUILD_TOOLS/apksigner" verify Resonance-latest.apk
+            rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/aligned.apk"
+            echo "Signed with release keystore secret."
           else
-            VERSION=$(node -p "require('./package.json').version")
-            APK_NAME="Resonance-v${VERSION}-${GITHUB_SHA::7}.apk"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set — using Gradle default signing until signing secrets are configured."
+            cp "$APK_IN" Resonance-latest.apk
           fi
-          cp android/app/build/outputs/apk/release/app-release.apk "${APK_NAME}"
-          echo "name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "name=Resonance-latest.apk" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.apk.outputs.name }}
-          path: ${{ steps.apk.outputs.name }}
+          name: Resonance-latest
+          path: Resonance-latest.apk
           retention-days: 30
+
+      - name: Update rolling latest GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BODY=$(printf 'Latest automated Android build from commit `%s`.\n\n**Install:** Download `Resonance-latest.apk`, open it on Android, allow *Install unknown apps* once if prompted, and tap **Install**.' "${GITHUB_SHA::7}")
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest Resonance-latest.apk --clobber
+            gh release edit latest --title "Resonance (Latest)" --notes "$BODY" --latest
+          else
+            gh release create latest Resonance-latest.apk \
+              --target "$GITHUB_SHA" \
+              --title "Resonance (Latest)" \
+              --notes "$BODY" \
+              --latest
+          fi
 
       - name: Publish GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: ${{ steps.apk.outputs.name }}
-          generate_release_notes: true
-          name: Resonance ${{ github.ref_name }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSIONED="Resonance-${GITHUB_REF_NAME}.apk"
+          cp Resonance-latest.apk "$VERSIONED"
+          gh release create "${GITHUB_REF_NAME}" "$VERSIONED" \
+            --title "Resonance ${GITHUB_REF_NAME}" \
+            --generate-notes \
+            --latest || gh release upload "${GITHUB_REF_NAME}" "$VERSIONED" --clobber

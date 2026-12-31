@@ -2,6 +2,19 @@
 
 **Offline-first Android music player** built with **React Native**, **Expo (SDK 58)**, **Material Design 3** (AMOLED Black + Red & White), and a custom native Kotlin audio & scanner module (`modules/resonance-audio`).
 
+[![Download Latest APK](https://img.shields.io/badge/Download-Latest%20APK-DC2626?style=for-the-badge&logo=android&logoColor=white)](https://github.com/mthanki/Resonance/releases/latest)
+
+## How to Install on Android (Easy, No Play Store Needed)
+1. **Tap the button above** (or open [**Releases**](https://github.com/mthanki/Resonance/releases/latest)) and tap **`Resonance-latest.apk`** to download it.
+2. Open the downloaded file from your **Notifications** or **Downloads** folder.
+3. If Android asks *"Allow installing unknown apps?"*, tap **Settings → Allow from this source**, go back, and tap **Install**. Done!
+
+> **Note:** Android shows a standard warning for apps installed outside the Play Store — totally normal. Zero ads, zero tracking, zero paywall, full source code right here.
+>
+> **Want automatic updates?** Install [Obtainium](https://github.com/ImranR98/Obtainium) and add `https://github.com/mthanki/Resonance`.
+
+Every push to `master` automatically builds and updates [**Releases → latest**](https://github.com/mthanki/Resonance/releases/latest) via GitHub Actions.
+
 ## Highlights
 - **Offline-first & private**: Uses local Android `MediaStore` + `expo-sqlite` — no accounts, no tracking, no analytics, no proprietary SDKs.
 - **Auto-scan across all storage**: Discovers audio files across internal storage and SD cards (MP3, FLAC, M4A/AAC, OGG/Opus, WAV, ALAC), observes new files automatically, skips short clips/ringtones by default, and includes a Storage Access Framework (SAF) folder picker for hidden `.nomedia` folders.
