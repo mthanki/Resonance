@@ -49,13 +49,13 @@ function AnimatedTabIcon({
 
 export default function TabsLayout() {
   const insets = useSafeAreaInsets();
-  const segments = useSegments();
+  const segments = useSegments() as readonly string[];
   const bottomPad = Math.max(insets.bottom, 10);
   const tabBarHidden = useUiStore((s) => s.tabBarHidden);
   const setTabBarHidden = useUiStore((s) => s.setTabBarHidden);
   const triggerSearchFocus = useUiStore((s) => s.triggerSearchFocus);
 
-  const inLibraryTab = segments[0] === '(tabs)' && (segments[1] as string | undefined) === 'library';
+  const inLibraryTab = segments[0] === '(tabs)' && segments[1] === 'library';
   const effectivelyHidden = tabBarHidden && inLibraryTab;
 
   const totalBarH = TAB_BAR_HEIGHT + bottomPad;

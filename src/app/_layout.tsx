@@ -20,12 +20,12 @@ void SplashScreen.preventAutoHideAsync();
 
 function MorphingPlayerHost() {
   const insets = useSafeAreaInsets();
-  const segments = useSegments();
+  const segments = useSegments() as readonly string[];
   const tabBarHidden = useUiStore((s) => s.tabBarHidden);
   // Hide the mini player completely inside Drive / Big Buttons Mode so nothing blocks the huge controls
-  if ((segments[0] as string) === 'drive') return null;
+  if (segments[0] === 'drive') return null;
   const inTabs = segments[0] === '(tabs)';
-  const inLibrary = inTabs && (segments[1] as string | undefined) === 'library';
+  const inLibrary = inTabs && segments[1] === 'library';
   const showTabBar = inTabs && !(tabBarHidden && inLibrary);
   // When tab bar is visible: flush on top of it (zero gap).
   // When tab bar is hidden / on stack screens: flush to absolute bottom edge with taller safe-area fill!
