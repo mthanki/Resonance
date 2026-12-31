@@ -117,7 +117,8 @@ class ResonanceAudioModule : Module() {
       "onLibraryChanged",
       "onOutputDeviceChanged",
       "onSleepTimerTick",
-      "onPlaybackError"
+      "onPlaybackError",
+      "onAudioSpectrum"
     )
 
     OnCreate {
@@ -166,6 +167,15 @@ class ResonanceAudioModule : Module() {
           } catch (t: Throwable) {
             ResonanceLogger.w("Module", "sendEvent(onPlaybackError) failed", t)
           }
+        }
+
+        override fun onAudioSpectrum(bands: List<Double>, bass: Double, energy: Double) {
+          try {
+            sendEvent(
+              "onAudioSpectrum",
+              mapOf("bands" to bands, "bass" to bass, "energy" to energy)
+            )
+          } catch (_: Throwable) {}
         }
       }
 
@@ -480,6 +490,11 @@ class ResonanceAudioModule : Module() {
       }
     }
 
+    Function("setVisualizerEnabled") { enabled: Boolean ->
+      ResonancePlaybackService.visualizerEnabled = enabled
+      ResonancePlaybackService.instance?.setVisualizerEnabled(enabled)
+    }
+
     Function("stopAndClear") {
       ResonancePlaybackService.instance?.let { svc -> mainHandler.post { svc.stopAndClear() } }
     }
@@ -498,6 +513,29 @@ class ResonanceAudioModule : Module() {
         "sleepTimerSeconds" to 0,
         "outputDevice" to "speaker"
       )
+    }
+
+    View(ResonanceVisualizerView::class) {
+      Prop("active") { view: ResonanceVisualizerView, active: Boolean ->
+        view.isActive = active
+      }
+      Prop("isPlaying") { view: ResonanceVisualizerView, playing: Boolean ->
+        view.isPlaying = playing
+      }
+      Prop("styleIndex") { view: ResonanceVisualizerView, idx: Int ->
+        view.styleIndex = idx
+      }
+      Prop("syncOffsetMs") { view: ResonanceVisualizerView, ms: Int ->
+        view.syncOffsetMs = ms
+      }
+      Prop("primaryColor") { view: ResonanceVisualizerView, color: String ->
+        view.setPalette(color, "#EC4899", "#0EA5E9", "#C084FC")
+      }
+      Prop("colors") { view: ResonanceVisualizerView, colors: List<String> ->
+        if (colors.size >= 4) {
+          view.setPalette(colors[0], colors[1], colors[2], colors[3])
+        }
+      }
     }
   }
 

@@ -3,6 +3,7 @@ import {
   describeToolStatus,
   executeAiTool,
   type AiActionBadge,
+  type AiToolContext,
 } from './aiTools';
 
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
@@ -332,14 +333,22 @@ function isFailoverWorthyError(message: string): boolean {
   return /timed out|overloaded|HTTP 503|HTTP 504|HTTP 502|HTTP 429|HTTP 404|not found|Rate limit/i.test(message);
 }
 
-function buildFallbackPrompt(): string {
+function buildSystemInstruction(linkedPlaylistId?: string, isPlaceholder?: boolean): string {
+  if (!linkedPlaylistId) return SYSTEM_INSTRUCTION;
+  if (isPlaceholder) {
+    return `${SYSTEM_INSTRUCTION} This conversation is linked to an empty placeholder draft playlist (ID "${linkedPlaylistId}"). When creating the user's requested playlist, call create_playlist normally — the app will automatically fill and rename this placeholder.`;
+  }
+  return `${SYSTEM_INSTRUCTION} This conversation is linked to existing custom playlist ID "${linkedPlaylistId}". When the user asks to tweak "this playlist" or "it", inspect and update that playlistId unless they explicitly ask for a separate new playlist.`;
+}
+
+function buildFallbackPrompt(linkedPlaylistId?: string, isPlaceholder?: boolean): string {
   const specs = AI_TOOL_DECLARATIONS.map((t) => ({
     name: t.name,
     description: t.description,
     parameters: t.parameters.properties,
     required: t.parameters.required ?? [],
   }));
-  return `${SYSTEM_INSTRUCTION}
+  return `${buildSystemInstruction(linkedPlaylistId, isPlaceholder)}
 
 If you need to call a tool, respond ONLY with valid JSON:
 {"tool": "<tool_name>", "args": {<arguments>}}
@@ -387,10 +396,11 @@ function checkBlockedReason(data: Record<string, unknown>): string | null {
 
 async function safeExecuteTool(
   name: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  context?: AiToolContext
 ): Promise<{ result: Record<string, unknown>; action?: AiActionBadge }> {
   try {
-    return await executeAiTool(name, args);
+    return await executeAiTool(name, args, context);
   } catch (err) {
     return {
       result: { error: err instanceof Error ? err.message : `Tool "${name}" failed.` },
@@ -407,6 +417,9 @@ async function runFallbackJsonLoop(
     signal?: AbortSignal;
     onToolStatus?: (status: string) => void;
     fastFailover?: boolean;
+    linkedPlaylistId?: string;
+    isPlaceholder?: boolean;
+    getToolContext?: () => AiToolContext | undefined;
   }
 ): Promise<AiTurnResult> {
   const contents: GeminiContent[] = [
@@ -414,7 +427,7 @@ async function runFallbackJsonLoop(
     { role: 'user', parts: [{ text: userMessage }] },
   ];
   const actions: AiActionBadge[] = [];
-  const systemText = buildFallbackPrompt();
+  const systemText = buildFallbackPrompt(options.linkedPlaylistId, options.isPlaceholder);
 
   try {
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
@@ -453,7 +466,11 @@ async function runFallbackJsonLoop(
         const toolName = obj.tool;
         const toolArgs = (obj.args && typeof obj.args === 'object' ? obj.args : {}) as Record<string, unknown>;
         options.onToolStatus?.(describeToolStatus(toolName));
-        const { result, action } = await safeExecuteTool(toolName, toolArgs);
+        const { result, action } = await safeExecuteTool(
+          toolName,
+          toolArgs,
+          options.getToolContext?.()
+        );
         if (action) actions.push(action);
         contents.push({ role: 'model', parts: [{ text: rawText }] });
         contents.push({
@@ -486,6 +503,8 @@ export async function runAiTurn(params: {
   userMessage: string;
   signal?: AbortSignal;
   onToolStatus?: (status: string) => void;
+  linkedPlaylistId?: string;
+  isPlaceholder?: boolean;
 }): Promise<AiTurnResult> {
   const apiKey = params.apiKey.trim();
   if (!apiKey) throw new Error('Add your Google AI Studio API key first.');
@@ -509,6 +528,8 @@ export async function runAiTurn(params: {
         signal: params.signal,
         onToolStatus: params.onToolStatus,
         fastFailover: hasBackup,
+        linkedPlaylistId: params.linkedPlaylistId,
+        isPlaceholder: params.isPlaceholder,
       });
       sessionWorkingModel = model;
       sessionBadModels.delete(model);
@@ -543,8 +564,22 @@ async function runSingleModelTurn(params: {
   signal?: AbortSignal;
   onToolStatus?: (status: string) => void;
   fastFailover?: boolean;
+  linkedPlaylistId?: string;
+  isPlaceholder?: boolean;
 }): Promise<AiTurnResult> {
-  const { apiKey, model, fastFailover } = params;
+  const { apiKey, model, fastFailover, linkedPlaylistId, isPlaceholder } = params;
+  let placeholderActive = isPlaceholder === true && !!linkedPlaylistId;
+  const getToolContext = (): AiToolContext | undefined =>
+    placeholderActive && linkedPlaylistId
+      ? {
+          placeholderPlaylistId: linkedPlaylistId,
+          onPlaceholderPromoted: () => {
+            placeholderActive = false;
+          },
+        }
+      : undefined;
+
+  const systemText = buildSystemInstruction(linkedPlaylistId, isPlaceholder);
 
   const contents: GeminiContent[] = [
     ...params.history,
@@ -561,7 +596,7 @@ async function runSingleModelTurn(params: {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
+            systemInstruction: { parts: [{ text: systemText }] },
             contents,
             tools: [{ functionDeclarations: AI_TOOL_DECLARATIONS }],
             generationConfig: { temperature: 0.4 },
@@ -586,6 +621,9 @@ async function runSingleModelTurn(params: {
             signal: params.signal,
             onToolStatus: params.onToolStatus,
             fastFailover,
+            linkedPlaylistId,
+            isPlaceholder,
+            getToolContext,
           });
         }
         throw new Error(formatApiError(resp.status, resp.body));
@@ -616,7 +654,7 @@ async function runSingleModelTurn(params: {
         const name = fc.functionCall!.name;
         const args = (fc.functionCall!.args ?? {}) as Record<string, unknown>;
         params.onToolStatus?.(describeToolStatus(name));
-        const { result, action } = await safeExecuteTool(name, args);
+        const { result, action } = await safeExecuteTool(name, args, getToolContext());
         if (action) actions.push(action);
         responseParts.push({
           functionResponse: {

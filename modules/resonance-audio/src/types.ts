@@ -99,3 +99,9 @@ export interface ArtworkPalette {
   accent: string;
   surface: string;
 }
+
+export interface AudioSpectrumEvent {
+  bands: number[]; // length 16, normalized 0..1 from real FFT PCM audio
+  bass: number;    // 0..1 low-frequency energy
+  energy: number;  // 0..1 overall RMS loudness
+}

@@ -10,7 +10,7 @@ import {
   View,
 } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
   ActivityIndicator,
   Button,
@@ -20,25 +20,12 @@ import {
   TouchableRipple,
 } from 'react-native-paper';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import {
-  AiCancelledError,
-  AiTurnError,
-  runAiTurn,
-  type GeminiContent,
-} from '@/services/aiClient';
-import type { AiActionBadge } from '@/services/aiTools';
+import { loadAiConversationState, useAiSessionStore } from '@/store/useAiSessionStore';
+import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { Colors } from '@/theme/tokens';
-
-interface ChatMessage {
-  id: string;
-  role: 'user' | 'assistant';
-  text: string;
-  actions?: AiActionBadge[];
-  isError?: boolean;
-  retryPrompt?: string;
-}
+import type { AiChatMessage } from '@/types/music';
 
 const SUGGESTIONS: Array<{ icon: keyof typeof MaterialCommunityIcons.glyphMap; label: string; prompt: string }> = [
   {
@@ -158,22 +145,64 @@ function FormattedAiText({ text, isError }: { text: string; isError?: boolean })
 }
 
 export default function AiAssistantScreen() {
+  const { playlistId: paramPlaylistId } = useLocalSearchParams<{ playlistId?: string }>();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const rootRef = useRef<React.ComponentRef<typeof View>>(null);
-  const abortRef = useRef<AbortController | null>(null);
+  const initDraftRef = useRef(false);
+  const pendingSeqRef = useRef(0);
 
   const savedKey = useSettingsStore((s) => s.settings.aiApiKey);
   const savedModel = useSettingsStore((s) => s.settings.aiModel);
   const currentTrackId = usePlayerStore((s) => s.currentTrackId);
+  const customPlaylists = useLibraryStore((s) => s.customPlaylists);
 
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [history, setHistory] = useState<GeminiContent[]>([]);
+  const normalizedParamId =
+    typeof paramPlaylistId === 'string' && paramPlaylistId.trim() ? paramPlaylistId.trim() : null;
+
+  const [sessionOverride, setSessionOverride] = useState<{
+    forParam: string | null;
+    playlistId: string;
+  } | null>(null);
+  const [loadedChat, setLoadedChat] = useState<{
+    playlistId: string;
+    messages: AiChatMessage[];
+    missing: boolean;
+  } | null>(null);
+  const [creatingManualDraft, setCreatingManualDraft] = useState(false);
   const [input, setInput] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [toolStatus, setToolStatus] = useState('');
   const [androidKbInset, setAndroidKbInset] = useState(0);
+
+  const configured = !!savedKey.trim();
+
+  const activePlaylistId =
+    sessionOverride && sessionOverride.forParam === normalizedParamId
+      ? sessionOverride.playlistId
+      : normalizedParamId;
+
+  const messages =
+    activePlaylistId && loadedChat?.playlistId === activePlaylistId ? loadedChat.messages : [];
+  const missingPlaylist =
+    !!activePlaylistId && loadedChat?.playlistId === activePlaylistId && loadedChat.missing;
+  const loadingChat = !!activePlaylistId && loadedChat?.playlistId !== activePlaylistId;
+  const creatingDraft = creatingManualDraft || (!normalizedParamId && !activePlaylistId && configured);
+
+  const activeSession = useAiSessionStore((s) =>
+    activePlaylistId ? s.activeByPlaylist[activePlaylistId] : undefined
+  );
+  const revision = useAiSessionStore((s) =>
+    activePlaylistId ? (s.revisionByPlaylist[activePlaylistId] ?? 0) : 0
+  );
+  const createDraftPlaylistSession = useAiSessionStore((s) => s.createDraftPlaylistSession);
+  const startTurn = useAiSessionStore((s) => s.startTurn);
+  const cancelTurn = useAiSessionStore((s) => s.cancel);
+
+  const busy = !!activeSession;
+  const toolStatus = activeSession?.status ?? '';
+  const linkedPlaylist = activePlaylistId
+    ? customPlaylists.find((p) => p.id === activePlaylistId)
+    : undefined;
 
   useEffect(() => {
     if (Platform.OS !== 'android') return;
@@ -200,95 +229,108 @@ export default function AiAssistantScreen() {
     };
   }, []);
 
-  const configured = !!savedKey.trim();
+  // Immediately create a placeholder playlist when starting a brand-new AI conversation
+  useEffect(() => {
+    if (normalizedParamId || activePlaylistId || !configured || initDraftRef.current) return;
+    initDraftRef.current = true;
+    let alive = true;
+    void createDraftPlaylistSession().then((newId) => {
+      if (alive) {
+        setSessionOverride({ forParam: normalizedParamId, playlistId: newId });
+        setLoadedChat({ playlistId: newId, messages: [], missing: false });
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [normalizedParamId, activePlaylistId, configured, createDraftPlaylistSession]);
 
-  const handleNewChat = () => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setBusy(false);
-    setMessages([]);
-    setHistory([]);
-    setToolStatus('');
+  // Load saved messages whenever activePlaylistId or background session revision updates
+  useEffect(() => {
+    if (!activePlaylistId) return;
+    let alive = true;
+    void loadAiConversationState(activePlaylistId).then((state) => {
+      if (!alive) return;
+      const plExists = useLibraryStore
+        .getState()
+        .customPlaylists.some((p) => p.id === activePlaylistId);
+      setLoadedChat({
+        playlistId: activePlaylistId,
+        messages: !state.exists && !plExists ? [] : state.messages,
+        missing: !state.exists && !plExists,
+      });
+      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 40);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [activePlaylistId, revision]);
+
+  const handleNewChat = async () => {
+    if (!configured || creatingDraft) return;
+    setCreatingManualDraft(true);
+    setInput('');
+    try {
+      const newId = await createDraftPlaylistSession();
+      initDraftRef.current = true;
+      setSessionOverride({ forParam: normalizedParamId, playlistId: newId });
+      setLoadedChat({ playlistId: newId, messages: [], missing: false });
+    } finally {
+      setCreatingManualDraft(false);
+    }
   };
 
   const handleCancel = () => {
-    abortRef.current?.abort();
-    abortRef.current = null;
+    if (activePlaylistId) cancelTurn(activePlaylistId);
   };
 
   const handleSend = async (promptOverride?: string, isRetry = false) => {
     const text = (promptOverride ?? input).trim();
-    if (!text || busy) return;
+    if (!text || busy || creatingDraft) return;
     if (!configured) {
       router.push('/settings' as never);
       return;
     }
-    if (!isRetry) {
-      setInput('');
-      setMessages((prev) => [...prev, { id: `u_${Date.now()}`, role: 'user', text }]);
-    } else {
-      setMessages((prev) => prev.filter((m) => !(m.isError && m.retryPrompt === text)));
-    }
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setBusy(true);
-    setToolStatus('Thinking…');
-    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 40);
-
-    try {
-      const turn = await runAiTurn({
-        apiKey: savedKey,
-        model: savedModel || 'auto',
-        history,
-        userMessage: text,
-        signal: controller.signal,
-        onToolStatus: (s) => setToolStatus(s),
-      });
-      setHistory(turn.history);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a_${Date.now()}`,
-          role: 'assistant',
-          text: turn.replyText,
-          actions: turn.actions,
-        },
-      ]);
-    } catch (e) {
-      if (e instanceof AiCancelledError) {
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `c_${Date.now()}`,
-            role: 'assistant',
-            text: 'Stopped.',
-            isError: true,
-            retryPrompt: text,
-          },
-        ]);
-      } else {
-        const partialActions = e instanceof AiTurnError ? e.actions : undefined;
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `e_${Date.now()}`,
-            role: 'assistant',
-            text: e instanceof Error ? e.message : 'Something went wrong.',
-            actions: partialActions && partialActions.length > 0 ? partialActions : undefined,
-            isError: true,
-            retryPrompt: text,
-          },
-        ]);
+    let targetId = activePlaylistId;
+    if (!targetId || missingPlaylist) {
+      setCreatingManualDraft(true);
+      try {
+        targetId = await createDraftPlaylistSession();
+        initDraftRef.current = true;
+        setSessionOverride({ forParam: normalizedParamId, playlistId: targetId });
+      } finally {
+        setCreatingManualDraft(false);
       }
-    } finally {
-      if (abortRef.current === controller) abortRef.current = null;
-      setBusy(false);
-      setToolStatus('');
-      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 60);
     }
+    const baseMsgs = loadedChat?.playlistId === targetId ? loadedChat.messages : [];
+    if (!isRetry) {
+      pendingSeqRef.current += 1;
+      setInput('');
+      setLoadedChat({
+        playlistId: targetId,
+        messages: [...baseMsgs, { id: `pending_${pendingSeqRef.current}`, role: 'user', text }],
+        missing: false,
+      });
+    } else {
+      setLoadedChat({
+        playlistId: targetId,
+        messages: baseMsgs.filter((m) => !(m.isError && m.retryPrompt === text)),
+        missing: false,
+      });
+    }
+    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 40);
+    void startTurn({
+      playlistId: targetId,
+      apiKey: savedKey,
+      model: savedModel || 'auto',
+      userText: text,
+      isRetry,
+    });
   };
 
-  const canSend = input.trim().length > 0 && !busy;
+  const canSend = input.trim().length > 0 && !busy && !creatingDraft;
+  const canStartNewChat =
+    configured && !creatingDraft && (messages.length > 0 || (linkedPlaylist && !linkedPlaylist.isAiPlaceholder));
 
   return (
     <View ref={rootRef} collapsable={false} style={styles.root}>
@@ -301,13 +343,25 @@ export default function AiAssistantScreen() {
       {/* Minimal Gemini-style Top Bar */}
       <View style={styles.header}>
         <IconButton icon="arrow-left" size={24} iconColor="#E8EAED" onPress={() => router.back()} />
-        <Text style={styles.headerTitle}>Resonance AI</Text>
-        {messages.length > 0 ? (
+        <Pressable
+          disabled={!linkedPlaylist}
+          onPress={() => {
+            if (linkedPlaylist) router.push(`/playlist/${linkedPlaylist.id}` as never);
+          }}
+          style={styles.headerCenter}>
+          <Text style={styles.headerTitle}>Resonance AI</Text>
+          {linkedPlaylist && (
+            <Text numberOfLines={1} style={styles.headerSub}>
+              {linkedPlaylist.name}
+            </Text>
+          )}
+        </Pressable>
+        {canStartNewChat ? (
           <IconButton
             icon="square-edit-outline"
             size={22}
             iconColor="#E8EAED"
-            onPress={handleNewChat}
+            onPress={() => void handleNewChat()}
           />
         ) : (
           <View style={styles.headerSpacer} />
@@ -328,7 +382,29 @@ export default function AiAssistantScreen() {
           }
         }}
         keyboardShouldPersistTaps="handled">
-        {messages.length === 0 ? (
+        {loadingChat && messages.length === 0 ? (
+          <View style={styles.emptyWrap}>
+            <ActivityIndicator size={24} color={Colors.primaryBright} />
+            <Text style={styles.greetingSub}>Loading conversation…</Text>
+          </View>
+        ) : missingPlaylist && messages.length === 0 ? (
+          <View style={styles.emptyWrap}>
+            <MaterialCommunityIcons name="playlist-remove" size={32} color={Colors.textMuted} />
+            <Text style={styles.greetingTitle}>Playlist removed</Text>
+            <Text style={styles.greetingSub}>
+              This playlist was deleted. Send a prompt or start a new chat to create a new draft.
+            </Text>
+            <Button
+              mode="contained"
+              icon="square-edit-outline"
+              buttonColor={Colors.primary}
+              textColor="#FFFFFF"
+              style={styles.openSettingsBtn}
+              onPress={() => void handleNewChat()}>
+              New Conversation
+            </Button>
+          </View>
+        ) : messages.length === 0 ? (
           <View style={styles.emptyWrap}>
             <MaterialCommunityIcons name="shimmer" size={32} color={Colors.primaryBright} />
             <Text style={styles.greetingTitle}>
@@ -336,7 +412,9 @@ export default function AiAssistantScreen() {
             </Text>
             <Text style={styles.greetingSub}>
               {configured
-                ? 'Build playlists, explore stats, or ask about your library'
+                ? linkedPlaylist?.isAiPlaceholder
+                  ? `Draft saved as "${linkedPlaylist.name}" — delete anytime in Playlists`
+                  : 'Build playlists, explore stats, or ask about your library'
                 : 'Add your Google AI Studio API key in Settings to start'}
             </Text>
             {configured ? (
@@ -499,11 +577,21 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     paddingBottom: 6,
   },
+  headerCenter: {
+    flex: 1,
+    alignItems: 'center',
+    paddingHorizontal: 6,
+  },
   headerTitle: {
     color: '#FFFFFF',
     fontSize: 17,
     fontWeight: '700',
     letterSpacing: -0.2,
+  },
+  headerSub: {
+    color: '#9AA0A6',
+    fontSize: 12,
+    marginTop: 1,
   },
   headerSpacer: {
     width: 48,

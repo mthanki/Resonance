@@ -185,6 +185,7 @@ interface LibraryState {
   mostPlayed: Track[];
   hasPermission: boolean;
   isScanning: boolean;
+  scanSource: 'none' | 'silent' | 'button' | 'pull';
   lastScanCount: number | null;
   scanError: string | null;
   loaded: boolean;
@@ -192,7 +193,7 @@ interface LibraryState {
   loadFromDb: () => Promise<void>;
   refreshPlaylists: () => Promise<void>;
   ensurePermissionAndScan: (promptUser?: boolean) => Promise<void>;
-  scanAllStorage: () => Promise<void>;
+  scanAllStorage: (options?: { source?: 'silent' | 'button' | 'pull' }) => Promise<void>;
   scanAdditionalSafFolder: (treeUri: string) => Promise<number>;
   ensureArtworkLoaded: (trackId: string, contentUri: string) => void;
   toggleFavorite: (trackId: string) => Promise<void>;
@@ -200,8 +201,17 @@ interface LibraryState {
     trackId: string,
     meta: { title: string; artist: string; album: string; year: number; trackNumber: number; artworkUri?: string | null }
   ) => Promise<void>;
-  createPlaylist: (name: string, description?: string) => Promise<CustomPlaylist>;
-  renamePlaylist: (id: string, name: string, description?: string) => Promise<void>;
+  createPlaylist: (
+    name: string,
+    description?: string,
+    options?: { isAiPlaceholder?: boolean }
+  ) => Promise<CustomPlaylist>;
+  renamePlaylist: (
+    id: string,
+    name: string,
+    description?: string,
+    options?: { isAiPlaceholder?: boolean }
+  ) => Promise<void>;
   deletePlaylist: (id: string) => Promise<void>;
   addToPlaylist: (playlistId: string, trackId: string) => Promise<void>;
   addManyToPlaylist: (playlistId: string, trackIds: string[]) => Promise<void>;
@@ -226,6 +236,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   mostPlayed: [],
   hasPermission: false,
   isScanning: false,
+  scanSource: 'none',
   lastScanCount: null,
   scanError: null,
   loaded: false,
@@ -289,9 +300,16 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
   },
 
-  scanAllStorage: async () => {
-    if (get().isScanning) return;
-    set({ isScanning: true, scanError: null });
+  scanAllStorage: async (options) => {
+    const source = options?.source ?? 'silent';
+    if (get().isScanning) {
+      // If user taps refresh or pulls while a silent launch scan is running, surface the loader gently
+      if (source !== 'silent' && get().scanSource === 'silent') {
+        set({ scanSource: source });
+      }
+      return;
+    }
+    set({ isScanning: true, scanSource: source, scanError: null });
     try {
       const settings = useSettingsStore.getState().settings;
       const minDurationMs = settings.minDurationSeconds * 1000;
@@ -316,10 +334,11 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       }
 
       await get().loadFromDb();
-      set({ lastScanCount: get().tracks.length, isScanning: false });
+      set({ lastScanCount: get().tracks.length, isScanning: false, scanSource: 'none' });
     } catch (err) {
       set({
         isScanning: false,
+        scanSource: 'none',
         scanError: err instanceof Error ? err.message : 'Unable to scan device storage.',
       });
     }
@@ -395,18 +414,20 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }));
   },
 
-  createPlaylist: async (name, description = '') => {
-    const pl = await createCustomPlaylist(name, description);
+  createPlaylist: async (name, description = '', options) => {
+    const pl = await createCustomPlaylist(name, description, options);
     await get().refreshPlaylists();
     return pl;
   },
 
-  renamePlaylist: async (id, name, description = '') => {
-    await renameCustomPlaylist(id, name, description);
+  renamePlaylist: async (id, name, description = '', options) => {
+    await renameCustomPlaylist(id, name, description, options);
     await get().refreshPlaylists();
   },
 
   deletePlaylist: async (id) => {
+    const { useAiSessionStore } = await import('./useAiSessionStore');
+    useAiSessionStore.getState().cancel(id);
     await deleteCustomPlaylist(id);
     await get().refreshPlaylists();
   },

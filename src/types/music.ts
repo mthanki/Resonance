@@ -94,6 +94,23 @@ export interface CustomPlaylist {
   updatedAt: number;
   trackCount: number;
   totalDurationMs: number;
+  isAiPlaceholder?: boolean;
+  hasAiConversation?: boolean;
+}
+
+export interface AiActionBadge {
+  type: 'playlist_created' | 'playlist_updated' | 'playlist_deleted' | 'playing';
+  playlistId?: string;
+  label: string;
+}
+
+export interface AiChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  actions?: AiActionBadge[];
+  isError?: boolean;
+  retryPrompt?: string;
 }
 
 export type TrackSortKey = 'title' | 'artist' | 'dateAdded' | 'duration' | 'playCount';

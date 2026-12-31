@@ -1,6 +1,7 @@
 import { requireOptionalNativeModule } from 'expo-modules-core';
 import type {
   ArtworkPalette,
+  AudioSpectrumEvent,
   EnhancementConfig,
   EnhancementSupport,
   OutputDeviceType,
@@ -19,6 +20,7 @@ type ResonanceNativeEvents = {
   onOutputDeviceChanged: (event: { outputDevice: OutputDeviceType }) => void;
   onSleepTimerTick: (event: { remainingSeconds: number }) => void;
   onPlaybackError: (event: PlaybackErrorEvent) => void;
+  onAudioSpectrum: (event: AudioSpectrumEvent) => void;
 };
 
 interface ResonanceNativeModuleInterface {
@@ -54,6 +56,7 @@ interface ResonanceNativeModuleInterface {
   setPlaybackSpeedPitch(speed: number, pitch: number): void;
   setReverbPreset(preset: number): void;
   setCrossfadeSeconds(seconds: number): void;
+  setVisualizerEnabled(enabled: boolean): void;
   stopAndClear(): void;
   getPlaybackState(): PlaybackSnapshot;
   addListener<K extends keyof ResonanceNativeEvents>(
@@ -226,6 +229,10 @@ export const ResonanceAudio = {
 
   setCrossfadeSeconds(seconds: number): void {
     nativeModule?.setCrossfadeSeconds(seconds);
+  },
+
+  setVisualizerEnabled(enabled: boolean): void {
+    nativeModule?.setVisualizerEnabled(enabled);
   },
 
   stopAndClear(): void {

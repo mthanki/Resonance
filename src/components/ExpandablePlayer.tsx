@@ -28,6 +28,7 @@ import Svg, { Defs, Rect, Stop, RadialGradient as SvgRadialGradient } from 'reac
 import { ResonanceAudio, type ArtworkPalette } from '../../modules/resonance-audio';
 import { AlbumArt } from './AlbumArt';
 import { ArtLyricsOverlay } from './ArtLyricsOverlay';
+import { ArtVisualizerOverlay } from './ArtVisualizerOverlay';
 import { ArtworkPreviewModal } from './ArtworkPreviewModal';
 import { LyricsModal } from './LyricsModal';
 import { MarqueeText } from './MarqueeText';
@@ -221,7 +222,7 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
   const [queueMenuItem, setQueueMenuItem] = useState<{ track: Track; index: number } | null>(null);
   const [queuePlaylistTrack, setQueuePlaylistTrack] = useState<Track | null>(null);
   const [lyricsOpen, setLyricsOpen] = useState(false);
-  const [showLyricsOverlay, setShowLyricsOverlay] = useState(false);
+  const [artMode, setArtMode] = useState<'art' | 'visualizer' | 'lyrics'>('art');
   const [speedOpen, setSpeedOpen] = useState(false);
   const [artPreviewOpen, setArtPreviewOpen] = useState(false);
 
@@ -229,17 +230,34 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
   const progress = useSharedValue(expanded ? 1 : 0);
   const dragStartProgress = useSharedValue(0);
   const gestureMode = useSharedValue(0); // 0=none, 1=expand, 2=decide, 3=collapse, 4=queue
+  const visualizerOverlayProgress = useSharedValue(0);
   const lyricsOverlayProgress = useSharedValue(0);
 
   useEffect(() => {
-    lyricsOverlayProgress.set(
-      withTiming(showLyricsOverlay ? 1 : 0, { duration: 240, easing: Easing.out(Easing.cubic) })
+    visualizerOverlayProgress.set(
+      withTiming(artMode === 'visualizer' ? 1 : 0, {
+        duration: 420,
+        easing: Easing.bezier(0.22, 1, 0.36, 1),
+      })
     );
-  }, [showLyricsOverlay, lyricsOverlayProgress]);
+    lyricsOverlayProgress.set(
+      withTiming(artMode === 'lyrics' ? 1 : 0, {
+        duration: 300,
+        easing: Easing.bezier(0.22, 1, 0.36, 1),
+      })
+    );
+  }, [artMode, visualizerOverlayProgress, lyricsOverlayProgress]);
 
   const handleArtTap = () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setShowLyricsOverlay((prev) => !prev);
+    setArtMode((prev) =>
+      prev === 'art' ? 'visualizer' : prev === 'visualizer' ? 'lyrics' : 'art'
+    );
+  };
+
+  const handleSelectArtMode = (mode: 'art' | 'visualizer' | 'lyrics') => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setArtMode(mode);
   };
 
   // Smooth optical blur-fade + scale settle animation when changing songs (locked 120Hz GPU)
@@ -273,30 +291,67 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
   }));
 
   const artFadeStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(lyricsOverlayProgress.value, [0, 1], [1, 0.22]),
-    transform: [{ scale: interpolate(lyricsOverlayProgress.value, [0, 1], [1, 0.97]) }],
+    opacity: interpolate(lyricsOverlayProgress.value, [0, 1], [1, 0.2]),
+    transform: [{ scale: interpolate(lyricsOverlayProgress.value, [0, 1], [1, 0.95]) }],
+  }));
+
+  const normalHeaderAnimStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(visualizerOverlayProgress.value, [0, 0.65], [1, 0], Extrapolation.CLAMP),
+    transform: [
+      { translateY: interpolate(visualizerOverlayProgress.value, [0, 1], [0, -24], Extrapolation.CLAMP) },
+    ],
+  }));
+
+  const artFrameTransitionStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(visualizerOverlayProgress.value, [0, 0.55], [1, 0], Extrapolation.CLAMP),
+    transform: [
+      { scale: interpolate(visualizerOverlayProgress.value, [0, 1], [1, 1.18], Extrapolation.CLAMP) },
+    ],
+  }));
+
+  const normalControlsAnimStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(visualizerOverlayProgress.value, [0, 0.5], [1, 0], Extrapolation.CLAMP),
+    transform: [
+      { translateY: interpolate(visualizerOverlayProgress.value, [0, 1], [0, 48], Extrapolation.CLAMP) },
+    ],
+  }));
+
+  const queuePeekHideStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(visualizerOverlayProgress.value, [0, 0.45], [1, 0], Extrapolation.CLAMP),
   }));
 
   const lyricsOverlayAnimStyle = useAnimatedStyle(() => ({
     opacity: lyricsOverlayProgress.value,
+    transform: [
+      { translateY: interpolate(lyricsOverlayProgress.value, [0, 1], [16, 0]) },
+      { scale: interpolate(lyricsOverlayProgress.value, [0, 1], [0.96, 1]) },
+    ],
   }));
 
   useEffect(() => {
     progress.value = withSpring(expanded ? 1 : 0, SPRING_CONFIG);
     if (!expanded) {
       setShowQueue(false);
-      setShowLyricsOverlay(false);
+      setArtMode('art');
     }
   }, [expanded, progress]);
 
   useEffect(() => {
     if (!expanded) return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (artMode !== 'art') {
+        setArtMode('art');
+        return true;
+      }
+      if (showQueue) {
+        setShowQueue(false);
+        return true;
+      }
       setExpanded(false);
       return true;
     });
     return () => sub.remove();
-  }, [expanded, setExpanded]);
+  }, [expanded, artMode, showQueue, setExpanded]);
 
   const setExpandedJs = (val: boolean) => setExpanded(val);
   const setShowQueueJs = (val: boolean) => setShowQueue(val);
@@ -472,9 +527,9 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
         gestureMode.set(0);
       });
 
-  const headerPanGesture = makeFullScreenPanGesture(true);
-  const artPanGesture = makeFullScreenPanGesture(!showLyricsOverlay);
-  const controlsPanGesture = makeFullScreenPanGesture(true);
+  const headerPanGesture = makeFullScreenPanGesture(artMode !== 'visualizer');
+  const artPanGesture = makeFullScreenPanGesture(artMode === 'art');
+  const controlsPanGesture = makeFullScreenPanGesture(artMode !== 'visualizer');
   const miniPanGesture = makeFullScreenPanGesture(true);
 
   const miniTotalHeight = MINI_HEIGHT + miniBottomInset;
@@ -555,7 +610,9 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
             </Animated.View>
             {/* Drag-down Handle + Header */}
             <GestureDetector gesture={headerPanGesture}>
-              <View>
+              <Animated.View
+                pointerEvents={artMode === 'visualizer' ? 'none' : 'auto'}
+                style={normalHeaderAnimStyle}>
                 <View style={styles.handleBarWrap}>
                   <View style={styles.handleBar} />
                 </View>
@@ -589,17 +646,19 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
                     />
                   </View>
                 </View>
-              </View>
+              </Animated.View>
             </GestureDetector>
 
             <View style={styles.content}>
-              {/* Album Art (tap: fade back & show synced lyrics overlay; swipe up anywhere else: Queue sheet!) */}
+              {/* Album Art (tap cycles: album art → full-screen reactive visualizer → synced lyrics; swipe up: Queue) */}
               <GestureDetector gesture={artPanGesture}>
-                <View style={styles.artContainer}>
+                <Animated.View
+                  pointerEvents={artMode === 'visualizer' ? 'none' : 'auto'}
+                  style={[styles.artContainer, artFrameTransitionStyle]}>
                   <Animated.View style={artSwapStyle}>
                     <Surface style={[styles.artFrame, { width: ART_SIZE, height: ART_SIZE }]} elevation={5}>
                       <Pressable
-                        disabled={showLyricsOverlay}
+                        disabled={artMode !== 'art'}
                         onPress={handleArtTap}
                         style={StyleSheet.absoluteFill}>
                         <Animated.View style={[StyleSheet.absoluteFill, artFadeStyle]}>
@@ -614,32 +673,31 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
                         </Animated.View>
                       </Pressable>
                       <Animated.View
-                        pointerEvents={showLyricsOverlay ? 'auto' : 'none'}
+                        pointerEvents={artMode === 'lyrics' ? 'auto' : 'none'}
                         style={[StyleSheet.absoluteFill, lyricsOverlayAnimStyle]}>
                         <ArtLyricsOverlay
-                          visible={showLyricsOverlay}
+                          visible={artMode === 'lyrics'}
                           track={track}
                           positionMs={positionMs}
                           size={ART_SIZE}
                           accent="#FFFFFF"
-                          onClose={() => {
-                            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                            setShowLyricsOverlay(false);
-                          }}
+                          onClose={handleArtTap}
                           onOpenFullLyrics={() => {
-                            setShowLyricsOverlay(false);
+                            setArtMode('art');
                             setLyricsOpen(true);
                           }}
                         />
                       </Animated.View>
                     </Surface>
                   </Animated.View>
-                </View>
+                </Animated.View>
               </GestureDetector>
 
               {/* Lower section (title, seek bar, transport controls, utility buttons) — swipe up anywhere to drag Queue! */}
               <GestureDetector gesture={controlsPanGesture}>
-                <View>
+                <Animated.View
+                  pointerEvents={artMode === 'visualizer' ? 'none' : 'auto'}
+                  style={normalControlsAnimStyle}>
 
                 {/* Title + Favorite (also draggable!) */}
                   <Animated.View style={[styles.titleRow, textSwapStyle]}>
@@ -837,17 +895,39 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
                     </View>
                   </TouchableRipple>
                 </View>
-                </View>
+                </Animated.View>
               </GestureDetector>
               </View>
 
+            {/* Full-screen audio-reactive FFT visualizer (expands smoothly over entire Now Playing screen) */}
+            <ArtVisualizerOverlay
+              visible={expanded && artMode === 'visualizer'}
+              isPlaying={isPlaying}
+              artworkUri={activeArtUri}
+              title={track.title}
+              artist={track.artist}
+              colors={palette.colors}
+              orb={palette.orb}
+              accent={palette.accent}
+              transitionProgress={visualizerOverlayProgress}
+              insetsTop={insets.top}
+              insetsBottom={insets.bottom}
+              onTogglePlayPause={() => {
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                togglePlayPause();
+              }}
+              onCycleNext={handleArtTap}
+              onSelectMode={handleSelectArtMode}
+            />
+
             {/* Always-mounted interactive Queue Bottom Sheet (follows finger 1:1!) */}
             <Animated.View
-              pointerEvents={showQueue ? 'auto' : 'none'}
+              pointerEvents={showQueue && artMode !== 'visualizer' ? 'auto' : 'none'}
               style={[styles.queueSheetBackdrop, queueBackdropAnimStyle]}>
               <Pressable style={StyleSheet.absoluteFill} onPress={() => setShowQueue(false)} />
             </Animated.View>
             <Animated.View
+              pointerEvents={artMode === 'visualizer' ? 'none' : 'auto'}
               style={[
                 styles.queueSheet,
                 {
@@ -855,6 +935,7 @@ export function ExpandablePlayer({ dockBottom, miniBottomInset = 0 }: Props) {
                   paddingBottom: Math.max(insets.bottom, 12),
                 },
                 queueSheetAnimStyle,
+                queuePeekHideStyle,
               ]}>
               <GestureDetector gesture={queueSheetPanGesture}>
                 <Pressable

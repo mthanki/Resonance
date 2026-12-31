@@ -68,7 +68,7 @@ export default function LibraryScreen() {
   const artists = useLibraryStore((s) => s.artists);
   const artistImageMap = useLibraryStore((s) => s.artistImageMap);
   const folders = useLibraryStore((s) => s.folders);
-  const isScanning = useLibraryStore((s) => s.isScanning);
+  const scanSource = useLibraryStore((s) => s.scanSource);
   const scanAllStorage = useLibraryStore((s) => s.scanAllStorage);
   const deleteTracksFromDevice = useLibraryStore((s) => s.deleteTracksFromDevice);
 
@@ -577,8 +577,8 @@ export default function LibraryScreen() {
               scrollEventThrottle={16}
               refreshControl={
                 <RefreshControl
-                  refreshing={isScanning}
-                  onRefresh={() => void scanAllStorage()}
+                  refreshing={scanSource === 'pull'}
+                  onRefresh={() => void scanAllStorage({ source: 'pull' })}
                   tintColor={Colors.primary}
                   colors={[Colors.primary]}
                   progressBackgroundColor={Colors.surfaceHigh}

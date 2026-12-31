@@ -12,11 +12,13 @@ import Animated, {
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
+  withRepeat,
   withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AlbumArt } from '@/components/AlbumArt';
 import { EmptyLibraryView } from '@/components/EmptyLibraryView';
+import { HeaderScanBar } from '@/components/HeaderScanBar';
 import { MarqueeText } from '@/components/MarqueeText';
 import { PlaylistPickerDialog } from '@/components/PlaylistPickerDialog';
 import { ScalePressable } from '@/components/ScalePressable';
@@ -55,8 +57,26 @@ export default function HomeScreen() {
   const mostPlayed = useLibraryStore((s) => s.mostPlayed);
   const recentlyPlayed = useLibraryStore((s) => s.recentlyPlayed);
   const smartPlaylists = useLibraryStore((s) => s.smartPlaylists);
-  const isScanning = useLibraryStore((s) => s.isScanning);
+  const scanSource = useLibraryStore((s) => s.scanSource);
   const scanAllStorage = useLibraryStore((s) => s.scanAllStorage);
+  const isButtonRefreshing = scanSource === 'button';
+  const refreshSpin = useSharedValue(0);
+
+  useEffect(() => {
+    if (isButtonRefreshing) {
+      refreshSpin.set(0);
+      refreshSpin.set(
+        withRepeat(withTiming(360, { duration: 760, easing: Easing.linear }), -1, false)
+      );
+    } else {
+      cancelAnimation(refreshSpin);
+      refreshSpin.set(0);
+    }
+  }, [isButtonRefreshing, refreshSpin]);
+
+  const refreshIconStyle = useAnimatedStyle(() => ({
+    transform: [{ rotate: `${refreshSpin.value}deg` }],
+  }));
 
   const currentTrackId = usePlayerStore((s) => s.currentTrackId);
   const playTracks = usePlayerStore((s) => s.playTracks);
@@ -201,14 +221,20 @@ export default function HomeScreen() {
             iconColor="#FFFFFF"
             onPress={() => playShuffled(tracks)}
           />
-          <IconButton
-            icon="refresh"
-            size={22}
-            iconColor={isScanning ? Colors.primary : '#FFFFFF'}
-            onPress={() => void scanAllStorage()}
-          />
+          <Animated.View style={refreshIconStyle}>
+            <IconButton
+              icon="refresh"
+              size={22}
+              iconColor={isButtonRefreshing ? Colors.primary : '#FFFFFF'}
+              onPress={() => {
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                void scanAllStorage({ source: 'button' });
+              }}
+            />
+          </Animated.View>
         </View>
       </View>
+      <HeaderScanBar active={isButtonRefreshing} />
 
       {tracks.length === 0 ? (
         <EmptyLibraryView />
@@ -217,8 +243,8 @@ export default function HomeScreen() {
           contentContainerStyle={{ paddingBottom: currentTrackId ? 156 + insets.bottom : 84 + insets.bottom }}
           refreshControl={
             <RefreshControl
-              refreshing={isScanning}
-              onRefresh={() => void scanAllStorage()}
+              refreshing={scanSource === 'pull'}
+              onRefresh={() => void scanAllStorage({ source: 'pull' })}
               tintColor={Colors.primary}
               colors={[Colors.primary]}
               progressBackgroundColor={Colors.surfaceHigh}

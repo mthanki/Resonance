@@ -32,6 +32,7 @@ export default function PlaylistsScreen() {
   const [nameInput, setNameInput] = useState('');
   const [descInput, setDescInput] = useState('');
   const [menuId, setMenuId] = useState<string | null>(null);
+  const [fabStackHeight, setFabStackHeight] = useState(124);
 
   const openCreate = () => {
     setEditing(null);
@@ -64,20 +65,10 @@ export default function PlaylistsScreen() {
         <Text variant="headlineSmall" style={styles.title}>
           Playlists
         </Text>
-        <TouchableRipple
-          borderless
-          onPress={() => router.push('/ai-assistant' as never)}
-          style={styles.aiPill}
-          rippleColor="rgba(255, 68, 68, 0.25)">
-          <View style={styles.aiPillInner}>
-            <MaterialCommunityIcons name="shimmer" size={16} color={Colors.primaryBright} />
-            <Text style={styles.aiPillText}>AI Mix</Text>
-          </View>
-        </TouchableRipple>
       </View>
 
       <ScrollView
-        contentContainerStyle={{ paddingBottom: fabBottom + 84 }}
+        contentContainerStyle={{ paddingBottom: fabBottom + fabStackHeight + 28 }}
         showsVerticalScrollIndicator={false}>
         <Text variant="titleMedium" style={styles.sectionTitle}>
           Auto-Generated Smart Playlists
@@ -145,16 +136,23 @@ export default function PlaylistsScreen() {
               onPress={() => router.push(`/playlist/${pl.id}`)}
               style={styles.customRow}>
               <View style={styles.customInner}>
-                <View style={styles.customIcon}>
-                  <MaterialCommunityIcons name="playlist-music" size={26} color={Colors.primaryBright} />
+                <View style={[styles.customIcon, pl.isAiPlaceholder && styles.customIconDraft]}>
+                  <MaterialCommunityIcons
+                    name={pl.isAiPlaceholder ? 'shimmer' : 'playlist-music'}
+                    size={26}
+                    color={Colors.primaryBright}
+                  />
                 </View>
                 <View style={styles.customMeta}>
                   <Text variant="bodyLarge" numberOfLines={1} style={styles.customTitle}>
                     {pl.name}
                   </Text>
                   <Text variant="bodySmall" numberOfLines={1} style={styles.customSub}>
-                    {pl.trackCount} tracks • {formatTotalDuration(pl.totalDurationMs)}
-                    {pl.description ? ` • ${pl.description}` : ''}
+                    {pl.isAiPlaceholder && pl.trackCount === 0
+                      ? 'AI draft • tap ⋮ to resume or delete'
+                      : `${pl.trackCount} tracks • ${formatTotalDuration(pl.totalDurationMs)}${
+                          pl.hasAiConversation ? ' • AI' : ''
+                        }${pl.description ? ` • ${pl.description}` : ''}`}
                   </Text>
                 </View>
                 <Menu
@@ -168,6 +166,20 @@ export default function PlaylistsScreen() {
                       onPress={() => setMenuId(pl.id)}
                     />
                   }>
+                  {pl.hasAiConversation && (
+                    <Menu.Item
+                      title="AI Conversation"
+                      titleStyle={{ color: Colors.text }}
+                      leadingIcon="shimmer"
+                      onPress={() => {
+                        setMenuId(null);
+                        router.push({
+                          pathname: '/ai-assistant',
+                          params: { playlistId: pl.id },
+                        } as never);
+                      }}
+                    />
+                  )}
                   <Menu.Item
                     title="Rename"
                     titleStyle={{ color: Colors.text }}
@@ -193,13 +205,31 @@ export default function PlaylistsScreen() {
         )}
       </ScrollView>
 
-      <FAB
-        icon="plus"
-        label="New"
-        color={Colors.onPrimary}
-        style={[styles.fab, { bottom: fabBottom }]}
-        onPress={openCreate}
-      />
+      <View
+        pointerEvents="box-none"
+        onLayout={(e) => {
+          const h = Math.round(e.nativeEvent.layout.height);
+          if (h > 0 && h !== fabStackHeight) setFabStackHeight(h);
+        }}
+        style={[styles.fabStack, { bottom: fabBottom }]}>
+        <TouchableRipple
+          borderless
+          onPress={() => router.push('/ai-assistant' as never)}
+          style={styles.aiFab}
+          rippleColor="rgba(255, 77, 109, 0.28)">
+          <View style={styles.aiFabInner}>
+            <MaterialCommunityIcons name="shimmer" size={18} color={Colors.primaryBright} />
+            <Text style={styles.aiFabText}>AI Mix</Text>
+          </View>
+        </TouchableRipple>
+        <FAB
+          icon="plus"
+          label="New"
+          color={Colors.onPrimary}
+          style={styles.fab}
+          onPress={openCreate}
+        />
+      </View>
 
       <Portal>
         <Dialog visible={createOpen} onDismiss={() => setCreateOpen(false)} style={styles.dialog}>
@@ -263,25 +293,6 @@ const styles = StyleSheet.create({
   title: {
     color: Colors.text,
     fontWeight: '900',
-  },
-  aiPill: {
-    borderRadius: 20,
-    backgroundColor: 'rgba(229, 9, 20, 0.14)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 77, 77, 0.35)',
-    overflow: 'hidden',
-  },
-  aiPillInner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 13,
-    paddingVertical: 7,
-  },
-  aiPillText: {
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '700',
   },
   sectionTitle: {
     color: Colors.text,
@@ -383,6 +394,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  customIconDraft: {
+    borderWidth: 1,
+    borderColor: 'rgba(255, 77, 109, 0.45)',
+    borderStyle: 'dashed',
+  },
   customMeta: {
     flex: 1,
     marginLeft: 12,
@@ -398,9 +414,33 @@ const styles = StyleSheet.create({
   menuCard: {
     backgroundColor: Colors.surfaceHigh,
   },
-  fab: {
+  fabStack: {
     position: 'absolute',
     right: 18,
+    alignItems: 'flex-end',
+    gap: 10,
+  },
+  aiFab: {
+    borderRadius: 14,
+    backgroundColor: '#1E1114',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 77, 109, 0.52)',
+    overflow: 'hidden',
+    elevation: 5,
+  },
+  aiFabInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+  },
+  aiFabText: {
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  fab: {
     backgroundColor: Colors.primary,
     borderRadius: 16,
   },

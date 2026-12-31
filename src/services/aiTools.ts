@@ -5,15 +5,16 @@ import {
 } from '@/db/database';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
-import type { SmartPlaylistId, Track } from '@/types/music';
+import type { AiActionBadge, SmartPlaylistId, Track } from '@/types/music';
+
+export type { AiActionBadge };
+
+export interface AiToolContext {
+  placeholderPlaylistId?: string;
+  onPlaceholderPromoted?: () => void;
+}
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-export interface AiActionBadge {
-  type: 'playlist_created' | 'playlist_updated' | 'playlist_deleted' | 'playing';
-  playlistId?: string;
-  label: string;
-}
 
 export interface AiToolDeclaration {
   name: string;
@@ -216,7 +217,8 @@ function asStringArray(val: unknown): string[] {
 
 export async function executeAiTool(
   name: string,
-  args: Record<string, unknown> = {}
+  args: Record<string, unknown> = {},
+  context?: AiToolContext
 ): Promise<{ result: Record<string, unknown>; action?: AiActionBadge }> {
   const lib = useLibraryStore.getState();
   const player = usePlayerStore.getState();
@@ -456,21 +458,36 @@ export async function executeAiTool(
       const validIds = Array.from(new Set(asStringArray(args.trackIds).filter((id) => !!lib.trackMap[id])));
       if (!plName) return { result: { error: 'Playlist name is required' } };
       if (validIds.length === 0) return { result: { error: 'No valid track IDs provided' } };
-      const pl = await lib.createPlaylist(plName, desc);
-      await lib.addManyToPlaylist(pl.id, validIds);
+      const placeholder = context?.placeholderPlaylistId
+        ? lib.customPlaylists.find((p) => p.id === context.placeholderPlaylistId && p.isAiPlaceholder)
+        : undefined;
+      let targetId: string;
+      let promotedPlaceholder = false;
+      if (placeholder) {
+        await lib.renamePlaylist(placeholder.id, plName, desc, { isAiPlaceholder: false });
+        await lib.addManyToPlaylist(placeholder.id, validIds);
+        context?.onPlaceholderPromoted?.();
+        targetId = placeholder.id;
+        promotedPlaceholder = true;
+      } else {
+        const pl = await lib.createPlaylist(plName, desc);
+        await lib.addManyToPlaylist(pl.id, validIds);
+        targetId = pl.id;
+      }
       const totalMs = validIds.reduce((sum, id) => sum + (lib.trackMap[id]?.durationMs ?? 0), 0);
       return {
         result: {
-          playlistId: pl.id,
-          name: pl.name,
+          playlistId: targetId,
+          name: plName,
           addedTracks: validIds.length,
           droppedInvalidIds: Math.max(0, asStringArray(args.trackIds).length - validIds.length),
           totalMinutes: Number((totalMs / 60000).toFixed(1)),
+          promotedPlaceholder,
         },
         action: {
           type: 'playlist_created',
-          playlistId: pl.id,
-          label: `Open "${pl.name}" (${validIds.length})`,
+          playlistId: targetId,
+          label: `Open "${plName}" (${validIds.length})`,
         },
       };
     }

@@ -11,6 +11,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import java.nio.ByteBuffer
 import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.AudioAttributes
@@ -24,6 +26,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.MediaSession
@@ -44,6 +49,7 @@ interface PlaybackEventListener {
   fun onTrackTransition(trackId: String?, index: Int, reason: Int)
   fun onSleepTimerTick(remainingSeconds: Int)
   fun onPlaybackError(trackId: String?, errorCode: String, message: String)
+  fun onAudioSpectrum(bands: List<Double>, bass: Double, energy: Double)
 }
 
 @OptIn(UnstableApi::class)
@@ -77,6 +83,13 @@ class ResonancePlaybackService : MediaSessionService() {
     @Volatile
     var crossfadeSeconds: Int = 0
 
+    @Volatile
+    var visualizerEnabled: Boolean = false
+
+    @Volatile
+    var activeSpectrumProcessor: SpectrumAudioProcessor? = null
+      private set
+
     fun buildMediaItem(track: QueueTrackData): MediaItem {
       val metaBuilder = MediaMetadata.Builder()
         .setTitle(track.title)
@@ -97,6 +110,7 @@ class ResonancePlaybackService : MediaSessionService() {
   private var player: ExoPlayer? = null
   private var audioEngine: ResonanceAudioEngine? = null
   private var presetReverb: PresetReverb? = null
+  private val spectrumProcessor = SpectrumAudioProcessor()
 
   private val mainHandler = Handler(Looper.getMainLooper())
   private var sleepTimerEndMs: Long = 0L
@@ -168,8 +182,53 @@ class ResonancePlaybackService : MediaSessionService() {
       .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
       .build()
 
-    val renderersFactory = DefaultRenderersFactory(this)
-      .setEnableDecoderFallback(true)
+    spectrumProcessor.enabled = visualizerEnabled
+    spectrumProcessor.playbackSpeed = currentSpeed
+    activeSpectrumProcessor = spectrumProcessor
+
+    val renderersFactory = object : DefaultRenderersFactory(this) {
+      override fun buildAudioSink(
+        context: android.content.Context,
+        enableFloatOutput: Boolean,
+        enableAudioOutputPlaybackParams: Boolean
+      ): AudioSink {
+        val baseSink = DefaultAudioSink.Builder(context)
+          .setEnableFloatOutput(enableFloatOutput)
+          .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+          .setAudioProcessors(arrayOf(spectrumProcessor))
+          .build()
+        return object : ForwardingAudioSink(baseSink) {
+          override fun handleBuffer(
+            buffer: ByteBuffer,
+            presentationTimeUs: Long,
+            encodedAccessUnitCount: Int
+          ): Boolean {
+            if (presentationTimeUs != C.TIME_UNSET) {
+              spectrumProcessor.onIncomingBuffer(presentationTimeUs)
+            }
+            return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+          }
+
+          override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
+            val posUs = super.getCurrentPositionUs(sourceEnded)
+            if (posUs != AudioSink.CURRENT_POSITION_NOT_SET) {
+              spectrumProcessor.updatePlaybackClock(posUs, SystemClock.elapsedRealtimeNanos())
+            }
+            return posUs
+          }
+
+          override fun flush() {
+            spectrumProcessor.onSinkFlush()
+            super.flush()
+          }
+
+          override fun reset() {
+            spectrumProcessor.onSinkFlush()
+            super.reset()
+          }
+        }
+      }
+    }.setEnableDecoderFallback(true)
     val extractorsFactory = DefaultExtractorsFactory()
     val mediaSourceFactory = DefaultMediaSourceFactory(this, extractorsFactory)
 
@@ -381,7 +440,10 @@ class ResonancePlaybackService : MediaSessionService() {
     }
     mediaSession = null
     player = null
-    if (instance === this) instance = null
+    if (instance === this) {
+      activeSpectrumProcessor = null
+      instance = null
+    }
     super.onDestroy()
   }
 
@@ -400,6 +462,7 @@ class ResonancePlaybackService : MediaSessionService() {
   fun setPlaybackSpeedPitch(speed: Float, pitch: Float) {
     currentSpeed = speed.coerceIn(0.5f, 2.0f)
     currentPitch = pitch.coerceIn(0.5f, 2.0f)
+    spectrumProcessor.playbackSpeed = currentSpeed
     player?.playbackParameters = PlaybackParameters(currentSpeed, currentPitch)
     ResonanceLogger.i("Service", "PlaybackParameters speed=$currentSpeed pitch=$currentPitch")
   }
@@ -419,6 +482,11 @@ class ResonancePlaybackService : MediaSessionService() {
   fun setCrossfadeSeconds(seconds: Int) {
     crossfadeSeconds = seconds.coerceIn(0, 8)
     if (crossfadeSeconds == 0) player?.volume = 1f
+  }
+
+  fun setVisualizerEnabled(enabled: Boolean) {
+    visualizerEnabled = enabled
+    spectrumProcessor.enabled = enabled
   }
 
   private fun safeNotify(block: () -> Unit) {

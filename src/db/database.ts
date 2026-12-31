@@ -189,6 +189,22 @@ export async function getDb(): Promise<SQLite.SQLiteDatabase> {
           // column already exists
         }
       }
+      // Safe migration for AI placeholder playlist flag
+      try {
+        await db.execAsync('ALTER TABLE playlists ADD COLUMN is_ai_placeholder INTEGER NOT NULL DEFAULT 0;');
+      } catch {
+        // column already exists
+      }
+      await db.execAsync(`
+        CREATE TABLE IF NOT EXISTS ai_conversations (
+          playlist_id TEXT PRIMARY KEY NOT NULL,
+          messages_json TEXT NOT NULL DEFAULT '[]',
+          history_json TEXT NOT NULL DEFAULT '[]',
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE
+        );
+      `);
       return db;
     })();
   }
@@ -547,6 +563,8 @@ interface PlaylistRow {
   updated_at: number;
   track_count: number;
   total_duration_ms: number;
+  is_ai_placeholder?: number;
+  has_ai_conversation?: number;
 }
 
 export async function getCustomPlaylists(): Promise<CustomPlaylist[]> {
@@ -554,7 +572,8 @@ export async function getCustomPlaylists(): Promise<CustomPlaylist[]> {
   const rows = await db.getAllAsync<PlaylistRow>(
     `SELECT p.*,
             COUNT(t.id) AS track_count,
-            COALESCE(SUM(t.duration_ms), 0) AS total_duration_ms
+            COALESCE(SUM(t.duration_ms), 0) AS total_duration_ms,
+            EXISTS(SELECT 1 FROM ai_conversations ac WHERE ac.playlist_id = p.id) AS has_ai_conversation
      FROM playlists p
      LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
      LEFT JOIN tracks t ON t.id = pt.track_id AND t.is_missing = 0
@@ -569,28 +588,49 @@ export async function getCustomPlaylists(): Promise<CustomPlaylist[]> {
     updatedAt: r.updated_at,
     trackCount: r.track_count,
     totalDurationMs: r.total_duration_ms,
+    isAiPlaceholder: (r.is_ai_placeholder ?? 0) === 1,
+    hasAiConversation: (r.has_ai_conversation ?? 0) === 1,
   }));
 }
 
-export async function createCustomPlaylist(name: string, description = ''): Promise<CustomPlaylist> {
+export async function createCustomPlaylist(
+  name: string,
+  description = '',
+  options?: { isAiPlaceholder?: boolean }
+): Promise<CustomPlaylist> {
   const db = await getDb();
   const now = Date.now();
   const id = `pl_${now}_${Math.floor(Math.random() * 10000)}`;
+  const isPlaceholder = options?.isAiPlaceholder === true;
   await db.runAsync(
-    'INSERT INTO playlists (id, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
-    [id, name.trim(), description.trim(), now, now]
+    'INSERT INTO playlists (id, name, description, created_at, updated_at, is_ai_placeholder) VALUES (?, ?, ?, ?, ?, ?)',
+    [id, name.trim(), description.trim(), now, now, isPlaceholder ? 1 : 0]
   );
-  return { id, name: name.trim(), description: description.trim(), createdAt: now, updatedAt: now, trackCount: 0, totalDurationMs: 0 };
+  return {
+    id,
+    name: name.trim(),
+    description: description.trim(),
+    createdAt: now,
+    updatedAt: now,
+    trackCount: 0,
+    totalDurationMs: 0,
+    isAiPlaceholder: isPlaceholder,
+    hasAiConversation: false,
+  };
 }
 
-export async function renameCustomPlaylist(id: string, name: string, description = ''): Promise<void> {
+export async function renameCustomPlaylist(
+  id: string,
+  name: string,
+  description = '',
+  options?: { isAiPlaceholder?: boolean }
+): Promise<void> {
   const db = await getDb();
-  await db.runAsync('UPDATE playlists SET name = ?, description = ?, updated_at = ? WHERE id = ?', [
-    name.trim(),
-    description.trim(),
-    Date.now(),
-    id,
-  ]);
+  const isPlaceholder = options?.isAiPlaceholder === true ? 1 : 0;
+  await db.runAsync(
+    'UPDATE playlists SET name = ?, description = ?, updated_at = ?, is_ai_placeholder = ? WHERE id = ?',
+    [name.trim(), description.trim(), Date.now(), isPlaceholder, id]
+  );
 }
 
 export async function deleteCustomPlaylist(id: string): Promise<void> {
@@ -619,8 +659,72 @@ export async function addTracksToPlaylist(playlistId: string, trackIds: string[]
         [playlistId, trackId, nextPos++, now]
       );
     }
-    await db.runAsync('UPDATE playlists SET updated_at = ? WHERE id = ?', [now, playlistId]);
+    await db.runAsync(
+      'UPDATE playlists SET updated_at = ?, is_ai_placeholder = 0 WHERE id = ?',
+      [now, playlistId]
+    );
   });
+}
+
+// ---------- AI Conversations (linked to playlists) ----------
+
+export async function createAiConversation(playlistId: string): Promise<void> {
+  const db = await getDb();
+  const now = Date.now();
+  await db.runAsync(
+    'INSERT OR IGNORE INTO ai_conversations (playlist_id, messages_json, history_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+    [playlistId, '[]', '[]', now, now]
+  );
+}
+
+export async function getAiConversation(playlistId: string): Promise<{
+  messagesJson: string;
+  historyJson: string;
+  updatedAt: number;
+} | null> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{
+    messages_json: string;
+    history_json: string;
+    updated_at: number;
+  }>(
+    'SELECT messages_json, history_json, updated_at FROM ai_conversations WHERE playlist_id = ?',
+    [playlistId]
+  );
+  if (!row) return null;
+  return {
+    messagesJson: row.messages_json,
+    historyJson: row.history_json,
+    updatedAt: row.updated_at,
+  };
+}
+
+export async function saveAiConversation(
+  playlistId: string,
+  messagesJson: string,
+  historyJson: string
+): Promise<boolean> {
+  const db = await getDb();
+  const exists = await db.getFirstAsync<{ id: string }>(
+    'SELECT id FROM playlists WHERE id = ?',
+    [playlistId]
+  );
+  if (!exists) return false;
+  const now = Date.now();
+  try {
+    await db.runAsync(
+      `INSERT INTO ai_conversations (playlist_id, messages_json, history_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(playlist_id) DO UPDATE SET
+         messages_json = excluded.messages_json,
+         history_json = excluded.history_json,
+         updated_at = excluded.updated_at`,
+      [playlistId, messagesJson, historyJson, now, now]
+    );
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function removeTrackFromPlaylist(playlistId: string, trackId: string): Promise<void> {

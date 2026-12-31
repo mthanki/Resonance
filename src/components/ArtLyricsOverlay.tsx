@@ -120,17 +120,24 @@ export function ArtLyricsOverlay({
         <Text variant="labelSmall" style={[styles.badge, { color: accent }]}>
           LYRICS • TAP TO SHOW ART
         </Text>
-        {onOpenFullLyrics && (
-          <Pressable
-            hitSlop={10}
-            onPress={(e) => {
-              e.stopPropagation();
-              onOpenFullLyrics();
-            }}
-            style={styles.expandBtn}>
-            <MaterialCommunityIcons name="arrow-expand" size={16} color="rgba(255,255,255,0.8)" />
-          </Pressable>
-        )}
+        <View style={styles.headerRight}>
+          <View style={styles.modeDots}>
+            <View style={styles.modeDot} />
+            <View style={styles.modeDot} />
+            <View style={[styles.modeDot, styles.modeDotActive]} />
+          </View>
+          {onOpenFullLyrics && (
+            <Pressable
+              hitSlop={10}
+              onPress={(e) => {
+                e.stopPropagation();
+                onOpenFullLyrics();
+              }}
+              style={styles.expandBtn}>
+              <MaterialCommunityIcons name="arrow-expand" size={16} color="rgba(255,255,255,0.8)" />
+            </Pressable>
+          )}
+        </View>
       </Pressable>
 
       {loading ? (
@@ -143,13 +150,16 @@ export function ArtLyricsOverlay({
       ) : synced.length > 0 ? (
         <ScrollView
           ref={scrollRef}
+          style={styles.scrollFlex}
           nestedScrollEnabled
           showsVerticalScrollIndicator={false}
           onScrollBeginDrag={handleScrollBeginDrag}
           onScrollEndDrag={scheduleAutoScrollResume}
           onMomentumScrollEnd={scheduleAutoScrollResume}
-          contentContainerStyle={[styles.scrollContent, { paddingVertical: size * 0.28 }]}>
-          <Pressable onPress={onClose} style={styles.linesWrap}>
+          contentContainerStyle={styles.scrollContent}>
+          <Pressable
+            onPress={onClose}
+            style={[styles.linesWrap, { paddingVertical: size * 0.22, paddingHorizontal: 18 }]}>
             {synced.map((line, idx) => {
               const isActive = idx === activeLineIdx;
               const isPast = idx < activeLineIdx;
@@ -172,10 +182,11 @@ export function ArtLyricsOverlay({
         </ScrollView>
       ) : plain ? (
         <ScrollView
+          style={styles.scrollFlex}
           nestedScrollEnabled
           showsVerticalScrollIndicator={false}
           contentContainerStyle={styles.scrollContent}>
-          <Pressable onPress={onClose}>
+          <Pressable onPress={onClose} style={[styles.plainWrap, { paddingHorizontal: 18, paddingVertical: 20 }]}>
             <Text style={styles.plainText}>{plain}</Text>
           </Pressable>
         </ScrollView>
@@ -215,6 +226,26 @@ const styles = StyleSheet.create({
     letterSpacing: 1.1,
     opacity: 0.88,
   },
+  headerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  modeDots: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  modeDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
+    backgroundColor: 'rgba(255,255,255,0.32)',
+  },
+  modeDotActive: {
+    width: 12,
+    backgroundColor: '#FFFFFF',
+  },
   expandBtn: {
     padding: 4,
     borderRadius: 12,
@@ -235,12 +266,23 @@ const styles = StyleSheet.create({
     color: 'rgba(255,255,255,0.48)',
     marginTop: 2,
   },
+  scrollFlex: {
+    flex: 1,
+  },
   scrollContent: {
-    paddingHorizontal: 18,
-    paddingBottom: 32,
+    flexGrow: 1,
+    justifyContent: 'center',
   },
   linesWrap: {
+    flexGrow: 1,
+    width: '100%',
+    justifyContent: 'center',
     gap: 12,
+  },
+  plainWrap: {
+    flexGrow: 1,
+    width: '100%',
+    justifyContent: 'center',
   },
   lyricLine: {
     color: '#FFFFFF',
